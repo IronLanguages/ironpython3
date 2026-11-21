@@ -48,10 +48,10 @@ namespace IronPython.Compiler.Ast {
     }
 
     internal class StarredExpressionChecker : PythonWalker {
-        private readonly CompilerContext context;
+        private readonly CompilerContext _context;
 
         private StarredExpressionChecker(CompilerContext context) {
-            this.context = context;
+            _context = context;
         }
 
         public static void Check(PythonAst ast, CompilerContext context) {
@@ -122,7 +122,7 @@ namespace IronPython.Compiler.Ast {
         public override bool Walk(TupleExpression node) => WalkItems(node.Items);
 
         private void ReportSyntaxError(string message, Node node) {
-            context.Errors.Add(context.SourceUnit, message, node.Span, ErrorCodes.SyntaxError, Severity.FatalError);
+            _context.Errors.Add(_context.SourceUnit, message, node.Span, ErrorCodes.SyntaxError, Severity.FatalError);
         }
 
         private void WalkAssignmentTarget(Expression expr) {

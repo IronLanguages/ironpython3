@@ -112,7 +112,7 @@ namespace IronPython.Compiler.Ast {
 
         public override bool Walk(Parameter node) {
             _fc.Define(node.Name);
-            return true;
+            return false;
         }
     }
 

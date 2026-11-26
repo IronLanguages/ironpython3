@@ -245,7 +245,7 @@ namespace IronPython.Modules {
                 var refs = System.Threading.Interlocked.Decrement(ref _referenceCount);
 
                 // Don't actually close the socket if other file objects are
-                // still referring to this socket.                
+                // still referring to this socket.
                 if (refs < 1) {
                     _close();
                 }
@@ -1740,7 +1740,7 @@ namespace IronPython.Modules {
         public const int RCVALL_SOCKETLEVELONLY = 2;
         public const int RCVALL_MAX = 3;
 
-        public const int has_ipv6 = (int)1;
+        public const bool has_ipv6 = true;
 
         #endregion
 
@@ -2017,7 +2017,7 @@ namespace IronPython.Modules {
         /// <summary>
         /// Return the IP address associated with host, with optional address family checking.
         /// host may be either a name or an IP address (in string form).
-        /// 
+        ///
         /// If family is non-null, a gaierror will be thrown if the host's address family is
         /// not the same as the specified family. gaierror is also raised if the hostname cannot be
         /// converted to an IP address (e.g. through a name lookup failure).
@@ -2029,7 +2029,7 @@ namespace IronPython.Modules {
         /// <summary>
         /// Return the IP address associated with host, with optional address family checking.
         /// host may be either a name or an IP address (in string form).
-        /// 
+        ///
         /// If family is non-null, a gaierror will be thrown if the host's address family is
         /// not the same as the specified family. gaierror is also raised if the hostname cannot be
         /// converted to an IP address (e.g. through a name lookup failure).
@@ -2089,7 +2089,7 @@ namespace IronPython.Modules {
         /// <summary>
         /// Convert a (host, port) tuple [IPv4] (host, port, flowinfo, scopeid) tuple [IPv6]
         /// to its corresponding IPEndPoint.
-        /// 
+        ///
         /// Throws gaierror if host is not a valid address.
         /// Throws ArgumentTypeException if any of the following are true:
         ///  - address does not have exactly two elements
@@ -2158,7 +2158,7 @@ namespace IronPython.Modules {
                 case AddressFamily.InterNetwork:
                     return PythonTuple.MakeTuple(ip, port);
                 case AddressFamily.InterNetworkV6:
-                    long flowInfo = 0; // RFC 3493 p. 7 
+                    long flowInfo = 0; // RFC 3493 p. 7
                     long scopeId = endPoint.Address.ScopeId;
                     return PythonTuple.MakeTuple(ip, port, flowInfo, scopeId);
                 default:

@@ -40,23 +40,24 @@ def load_tests(loader, standard_tests, pattern):
                 test.test_sys_settrace.JumpTestCase('test_jump_in_nested_finally_2'),
                 test.test_sys_settrace.JumpTestCase('test_jump_in_nested_finally_3'),
                 test.test_sys_settrace.JumpTestCase('test_jump_out_of_with_assignment'), # no line event for the `as x:` continuation line, so the jump never happens
-                # asyncio.new_event_loop() fails: socket.fileno() returns Int64, which selectors rejects
-                test.test_sys_settrace.JumpTestCase('test_jump_across_async_with'),
+                # any jump in a coroutine that awaits crashes with IndexError (net10.0 refuses jumps in coroutines)
                 test.test_sys_settrace.JumpTestCase('test_jump_backwards_out_of_async_with_block'),
                 test.test_sys_settrace.JumpTestCase('test_jump_forwards_out_of_async_with_block'),
-                test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_for_block_backwards'),
-                test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_for_block_forwards'),
                 test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_with_assignment'),
                 test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_with_block_within_finally_block'),
                 test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_with_block_within_for_block'),
                 test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_with_block_within_with_block'),
                 test.test_sys_settrace.JumpTestCase('test_jump_over_async_for_block_before_else'),
-                test.test_sys_settrace.JumpTestCase('test_no_jump_backwards_into_async_for_block'),
                 test.test_sys_settrace.JumpTestCase('test_no_jump_backwards_into_async_with_block'),
                 test.test_sys_settrace.JumpTestCase('test_no_jump_between_async_with_blocks'),
                 test.test_sys_settrace.JumpTestCase('test_no_jump_forwards_into_async_for_block'),
                 test.test_sys_settrace.JumpTestCase('test_no_jump_forwards_into_async_with_block'),
                 test.test_sys_settrace.JumpTestCase('test_no_jump_into_async_for_block_before_else'),
+                test.test_sys_settrace.JumpTestCase('test_jump_across_async_with'), # async with is a try/finally: "can't jump into 'finally block'"
+                # no async generators
+                test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_for_block_backwards'),
+                test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_for_block_forwards'),
+                test.test_sys_settrace.JumpTestCase('test_no_jump_backwards_into_async_for_block'),
             ]
 
         skip_tests = []

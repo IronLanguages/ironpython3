@@ -329,19 +329,22 @@ namespace IronPython.Modules {
                 return true;
             }
 
-            public long detach() {
+            public object detach() {
                 var fd = fileno();
                 _socket = null!; // TODO: this is wrong, no null checks on _socket anywhere!
                 return fd;
             }
 
             [Documentation("fileno() -> file_handle\n\n"
-                + "Return the underlying system handle for this socket (a 64-bit integer)."
+                + "Return the underlying system handle for this socket."
                 )]
-            public long fileno() {
+            public object fileno() {
                 if (_closed) return -1;
                 try {
-                    return _socket.Handle.ToInt64();
+                    var handle = _socket.Handle.ToInt64();
+                    if (int.MinValue <= handle && handle <= int.MaxValue)
+                        return (int)handle;
+                    return (BigInteger)handle;
                 } catch (Exception e) {
                     throw MakeException(_context, e);
                 }

@@ -38,7 +38,7 @@ namespace IronPython.Runtime.Types {
             return SetBoundValue(resolverFactory, binder, type, value, new DynamicMetaObject(AstUtils.Constant(null), BindingRestrictions.Empty));
         }
 
-        public override DynamicMetaObject SetValue(OverloadResolverFactory resolverFactory, ActionBinder binder, Type type, DynamicMetaObject value, DynamicMetaObject errorSuggestion) {
+        public override DynamicMetaObject? SetValue(OverloadResolverFactory resolverFactory, ActionBinder binder, Type type, DynamicMetaObject value, DynamicMetaObject? errorSuggestion) {
             return base.SetValue(resolverFactory, binder, type, value, errorSuggestion);
         }
 
@@ -159,7 +159,7 @@ namespace IronPython.Runtime.Types {
         }
 
         public override Type DeclaringType {
-            get { return _trackers[0].DeclaringType; }
+            get { return _trackers[0].DeclaringType ?? throw new InvalidOperationException("Class method is not declared on a type."); }
         }
 
         public override string Name {

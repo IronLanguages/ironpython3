@@ -1540,7 +1540,7 @@ namespace IronPython.Runtime.Operations {
                     object?[] newBases = new object[bases.Count];
                     for (int i = 0; i < bases.Count; i++) {
                         if (bases[i] is TypeGroup tc) {
-                            if (!tc.TryGetNonGenericType(out Type nonGenericType)) {
+                            if (!tc.TryGetNonGenericType(out Type? nonGenericType)) {
                                 throw PythonOps.TypeError("cannot derive from open generic types {0}", Repr(parentContext, tc));
                             }
                             newBases[i] = DynamicHelpers.GetPythonTypeFromType(nonGenericType);

@@ -73,7 +73,7 @@ namespace IronPython.Runtime.Operations {
                     pythonTypes[i] = (PythonType)t;
                     continue;
                 } else if (t is TypeGroup typeGroup) {
-                    if (!typeGroup.TryGetNonGenericType(out Type nonGenericType)) {
+                    if (!typeGroup.TryGetNonGenericType(out Type? nonGenericType)) {
                         throw PythonOps.TypeError("cannot use open generic type {0} as type argument", typeGroup.Name);
                     }
                     pythonTypes[i] = DynamicHelpers.GetPythonTypeFromType(nonGenericType);
@@ -95,7 +95,7 @@ namespace IronPython.Runtime.Operations {
         }
 
         private static PythonType GetItemHelper(TypeGroup self, PythonType[] types) {
-            TypeTracker genType = self.GetTypeForArity(types.Length);
+            TypeTracker? genType = self.GetTypeForArity(types.Length);
             if (genType == null) {
                 throw new ValueErrorException(String.Format("could not find compatible generic type for {0} type arguments", types.Length));
             }

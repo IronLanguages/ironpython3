@@ -32,7 +32,6 @@ def load_tests(loader, standard_tests, pattern):
             'test_pdb_next_command_in_generator_for_loop',
             'test_pdb_next_command_subiterator',
             'test_pdb_return_command_for_generator',
-            'test_pdb_run_with_code_object',
             'test_pdb_run_with_incorrect_argument',
             'test_pdb_skip_modules',
             'test_pdb_skip_modules_with_callback',

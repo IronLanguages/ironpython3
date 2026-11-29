@@ -74,7 +74,7 @@ namespace IronPython.Runtime.Operations {
 
         [SpecialName]
         public static object GetCustomMember(CodeContext/*!*/ context, NamespaceTracker/*!*/ self, string name) {
-            if (self.TryGetValue(name, out MemberTracker mt)) {
+            if (self.TryGetValue(name, out MemberTracker? mt)) {
                 if (mt.MemberType == TrackerTypes.Namespace || mt.MemberType == TrackerTypes.TypeGroup) {
                     return mt;
                 }

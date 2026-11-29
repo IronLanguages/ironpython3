@@ -30,7 +30,7 @@ namespace IronPython.Runtime.Operations {
             if (name == "__dict__") {
                 return new PythonDictionary(new WrapperDictionaryStorage(reflectedAssembly));
             }
-            MemberTracker mem = reflectedAssembly.TryGetPackageAny(name);
+            MemberTracker? mem = reflectedAssembly.TryGetPackageAny(name);
             if (mem != null) {
                 if (mem.MemberType == TrackerTypes.Type) {
                     return DynamicHelpers.GetPythonTypeFromType(((TypeTracker)mem).Type);

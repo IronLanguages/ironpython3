@@ -49,7 +49,7 @@ namespace IronPython.Runtime {
 
         // Tuples are immutable so their initialization happens in __new__
         // They also explicitly implement __new__ so they can perform the
-        // appropriate caching.  
+        // appropriate caching.
 
         public static PythonTuple __new__(CodeContext context, [NotNone] PythonType cls) {
             if (cls == TypeCache.PythonTuple) {
@@ -315,8 +315,8 @@ namespace IronPython.Runtime {
         }
 
         public object __getnewargs__() {
-            // Call "MakeTuple()" to force result to be specifically a Tuple (otherwise, it could possibly be a Tuple subclass)
-            return PythonTuple.MakeTuple(_data);
+            // the argument must be an exact tuple (not a subclass)
+            return MakeTuple(GetType() == typeof(PythonTuple) ? this : MakeTuple(_data));
         }
 
         #region IEnumerable<object> Members

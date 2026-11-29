@@ -50,13 +50,13 @@ def load_tests(loader, standard_tests, pattern):
             test.test_descr.MroTest('test_tp_subclasses_cycle_error_return_path'), # NotImplementedError: Overriding type.mro is not implemented
             test.test_descr.MroTest('test_tp_subclasses_cycle_in_update_slots'), # NotImplementedError: Overriding type.mro is not implemented
             test.test_descr.PicklingTests('test_issue24097'), # TypeError: __reduce__() takes exactly 1 argument (1 given)
-            test.test_descr.PicklingTests('test_reduce'), # AssertionError: Tuples differ: (<function __newobj__ at 0x00000000000000AB>, (<class 'test.t[31 chars]None) != (<function __newobj_ex__ at 0x00000000000000AC>, (<class 'tes[40 chars]None)
-            test.test_descr.PicklingTests('test_reduce_copying'), # TypeError: __getnewargs__() takes exactly 1 argument (2 given)
+            test.test_descr.PicklingTests('test_reduce_copying'), # 3.4: ValueError not raised (__getnewargs_ex__ with protocol < 4); 3.6: PicklingError: Can't pickle <function __new__>: it's not the same object as test.test_descr.__new__ (__qualname__)
             test.test_descr.PicklingTests('test_special_method_lookup'), # AssertionError: Tuples differ: (<fun[19 chars] 0x00000000000000AB>, (<class 'test.test_descr.Picky'>,), None) != (<fun[19 chars] 0x00000000000000AB>, (<class 'test.test_descr.Picky'>,), {})
         ]
         if sys.version_info < (3, 6):
             failing_tests += [
                 test.test_descr.ClassPropertiesAndMethods('test_properties'), # AssertionError: expected AttributeError from trying to set readonly '__doc__' attr on a property
+                test.test_descr.PicklingTests('test_reduce'), # 3.4 rules: __newobj_ex__ for every protocol 4 reduce, ValueError for kwargs with protocol < 4
             ]
         if sys.version_info >= (3, 6):
             failing_tests += [

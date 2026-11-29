@@ -20,8 +20,6 @@ def load_tests(loader, standard_tests, pattern):
 
         if sys.version_info >= (3, 6):
             failing_tests += [
-                test.test_copy.TestCopy('test_copy_inst_getnewargs_ex'), # TypeError: __new__() takes exactly 1 argument (1 given)
-                test.test_copy.TestCopy('test_deepcopy_inst_getnewargs_ex'), # TypeError: __new__() takes exactly 1 argument (1 given)
                 test.test_copy.TestCopy('test_deepcopy_range'), # range converts int subclasses to int, like CPython 3.10+
             ]
 

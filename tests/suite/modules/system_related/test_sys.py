@@ -396,6 +396,22 @@ f()
 
         self.assertEqual(run('return'), ('rejected', [1, 2, 3], [1, 2, 3]))
 
+    def test_settrace_stopped_in_traced_code(self):
+        # Code first called while tracing can still raise and handle an exception after tracing stops in it
+        def f():
+            sys.settrace(None)
+            try:
+                raise ValueError
+            except ValueError:
+                return 'handled'
+
+        orig_sys_trace_func = sys.gettrace()
+        sys.settrace(lambda *args: None)
+        try:
+            self.assertEqual(f(), 'handled')
+        finally:
+            sys.settrace(orig_sys_trace_func)
+
     def test_cp30130(self):
         def f(frame, event, arg):
             if event == 'exception':

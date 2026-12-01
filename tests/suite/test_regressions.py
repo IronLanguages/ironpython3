@@ -619,9 +619,9 @@ with open(r"%s", "w") as f:
                 "<field# Field on ClassWithDefaultField>")
         try:
             ClassWithDefaultField.Field = 20
-        except ValueError as e:
+        except AttributeError as e:
             self.assertEqual(e.args[0],
-                    "assignment to instance field w/o instance")
+                    "instance field 'Field' of 'ClassWithDefaultField' can only be assigned to through an instance, not a type")
         self.assertEqual(ClassWithDefaultField().Field, 10)
 
     def test_cp20174(self):

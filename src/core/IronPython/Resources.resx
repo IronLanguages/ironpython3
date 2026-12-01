@@ -153,6 +153,12 @@
   <data name="IndentationMismatch" xml:space="preserve">
     <value>unindent does not match any outer indentation level</value>
   </data>
+  <data name="InstanceAssignmentFromTypeError" xml:space="preserve">
+    <value>instance property '{0}' of '{1}' can only be assigned to through an instance, not a type</value>
+  </data>
+  <data name="InstanceFieldAssignmentFromTypeError" xml:space="preserve">
+    <value>instance field '{0}' of '{1}' can only be assigned to through an instance, not a type</value>
+  </data>
   <data name="InvalidArgumentValue" xml:space="preserve">
     <value>Invalid argument value.</value>
   </data>

@@ -1005,25 +1005,24 @@ namespace IronPython.Modules {
             }
 
             internal static bool CheckTzInfoBeforeCompare(datetime self, datetime other) {
-                if (self._tz != other._tz) {
-                    timedelta? offset1 = self.utcoffset();
-                    timedelta? offset2 = other.utcoffset();
-
-                    if ((offset1 == null && offset2 != null) || (offset1 != null && offset2 == null))
-                        throw PythonOps.TypeError("can't compare offset-naive and offset-aware times");
+                if (self._tz == other._tz) {
+                    return true; // has the same TzInfo, Utcoffset will be skipped
+                } else {
+                    if ((self.utcoffset() is null) != (other.utcoffset() is null))
+                        throw PythonOps.TypeError("can't compare offset-naive and offset-aware datetimes");
 
                     return false;
-                } else {
-                    return true; // has the same TzInfo, Utcoffset will be skipped
                 }
             }
 
             public override bool Equals(object? obj) {
                 if (obj is not datetime other) return false;
 
-                if (CheckTzInfoBeforeCompare(this, other)) {
+                if (_tz == other._tz) {
                     return this.InternalDateTime.Equals(other.InternalDateTime) && this._lostMicroseconds == other._lostMicroseconds;
                 } else {
+                    if ((utcoffset() is null) != (other.utcoffset() is null)) return false; // mixed tz-aware & naive
+
                     // hack
                     TimeSpan delta = this.InternalDateTime - other.InternalDateTime;
                     if (Math.Abs(delta.TotalHours) > 24 * 2) {
@@ -1344,16 +1343,13 @@ namespace IronPython.Modules {
             }
 
             internal static bool CheckTzInfoBeforeCompare(time self, time other) {
-                if (self._tz != other._tz) {
-                    timedelta? offset1 = self.utcoffset();
-                    timedelta? offset2 = other.utcoffset();
-
-                    if ((offset1 == null && offset2 != null) || (offset1 != null && offset2 == null))
+                if (self._tz == other._tz) {
+                    return true; // has the same TzInfo, Utcoffset will be skipped
+                } else {
+                    if ((self.utcoffset() is null) != (other.utcoffset() is null))
                         throw PythonOps.TypeError("can't compare offset-naive and offset-aware times");
 
                     return false;
-                } else {
-                    return true; // has the same TzInfo, Utcoffset will be skipped
                 }
             }
 

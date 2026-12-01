@@ -346,7 +346,7 @@ class StrTest(IronPythonTestCase):
 
     def test_str_dict(self):
         extra_str_dict_keys = [ "__radd__"]
-        missing_str_dict_keys = ["casefold"]
+        missing_str_dict_keys = []
 
         #It's OK that __getattribute__ does not show up in the __dict__.  It is
         #implemented.
@@ -426,6 +426,29 @@ class StrTest(IronPythonTestCase):
             self.assertEqual(myunicode2(x), str(x))
         self.assertEqual(myunicode(b'foo', 'ascii'), str(b'foo', 'ascii'))
         self.assertEqual(myunicode2(b'foo', 'ascii'), str(b'foo', 'ascii'))
+
+    def test_casefold(self):
+        self.assertEqual("".casefold(), "")
+        self.assertEqual("Hello, World!".casefold(), "hello, world!")
+        self.assertEqual("\xdf".casefold(), "ss")  # LATIN SMALL LETTER SHARP S
+        self.assertEqual("Stra\xdfe".casefold(), "strasse")
+        self.assertEqual("\u1e9e".casefold(), "ss")  # LATIN CAPITAL LETTER SHARP S
+        self.assertEqual("\u03c2".casefold(), "\u03c3")  # GREEK SMALL LETTER FINAL SIGMA
+        self.assertEqual("\u03a3\u03c2".casefold(), "\u03c3\u03c3")
+        self.assertEqual("\ufb01".casefold(), "fi")  # LATIN SMALL LIGATURE FI
+        self.assertEqual("\u0149".casefold(), "\u02bcn")
+        # non-BMP characters not in the folding table must survive intact
+        self.assertEqual("A\xdf\U00010000Z".casefold(), "ass\U00010000z")
+        # casefold relies on lower() for characters outside the table, and lower() does not handle non-BMP characters on .NET Framework/Mono
+        if "\U00010400".lower() == "\U00010428":
+            self.assertEqual("\U00010400".casefold(), "\U00010428")  # DESERET CAPITAL LETTER LONG I
+            self.assertEqual("A\xdf\U00010400Z".casefold(), "ass\U00010428z")
+        self.assertEqual("\xb5".casefold(), "\u03bc")  # MICRO SIGN
+        self.assertTrue("\xdf".casefold() == "SS".casefold())
+
+        class mystr(str): pass
+        self.assertIs(type(mystr("ABC").casefold()), str)
+        self.assertRaises(TypeError, str.casefold, 1)
 
     def test_upper_lower(self):
         # CodePlex work item #33133

@@ -34,13 +34,7 @@ namespace IronPython.Runtime {
 
         private static bool TryFetchUnicode(string name, [NotNullWhen(true)] out string? val) {
             Modules.unicodedata.EnsureInitialized();
-            try {
-                val = Modules.unicodedata.lookup(name);
-                return true;
-            } catch (KeyNotFoundException) {
-                val = default;
-                return false;
-            }
+            return Modules.unicodedata.TryLookup(name, out val);
         }
 
 #nullable restore

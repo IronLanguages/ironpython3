@@ -127,6 +127,25 @@ namespace IronPython.Runtime.Operations {
         [return: MaybeNotImplemented]
         public static object __ne__(CodeContext context, object self, object? other) => NotImplementedType.Value;
 
+        // Ordering comparisons are not defined on System.Array, so that the use of <, <=, > and >= results in TypeError.
+        // Without these, the comparison would fall through to IStructuralComparable, which does not work with Python 3 comparers.
+
+        [StaticExtensionMethod]
+        [return: MaybeNotImplemented]
+        public static object __lt__(CodeContext context, object self, object? other) => NotImplementedType.Value;
+
+        [StaticExtensionMethod]
+        [return: MaybeNotImplemented]
+        public static object __le__(CodeContext context, object self, object? other) => NotImplementedType.Value;
+
+        [StaticExtensionMethod]
+        [return: MaybeNotImplemented]
+        public static object __gt__(CodeContext context, object self, object? other) => NotImplementedType.Value;
+
+        [StaticExtensionMethod]
+        [return: MaybeNotImplemented]
+        public static object __ge__(CodeContext context, object self, object? other) => NotImplementedType.Value;
+
         [SpecialName]
         [Obsolete("The meaning of addition will change in future versions from concatenation to element-wise addition")]
         public static Array Add(CodeContext context, Array data1, Array data2) {

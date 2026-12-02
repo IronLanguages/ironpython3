@@ -1678,7 +1678,7 @@ if not hasattr(A, 'Rank'):
         def f():
             KeywordBase.SomeField = 42
 
-        self.assertRaises(ValueError, f)
+        self.assertRaisesMessage(AttributeError, "instance field 'SomeField' of 'KeywordBase' can only be assigned to through an instance, not a type", f)
 
     def test_event_validates_callable(self):
         from IronPythonTest import DelegateTest

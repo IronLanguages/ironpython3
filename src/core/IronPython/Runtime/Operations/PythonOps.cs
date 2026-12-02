@@ -4156,6 +4156,33 @@ namespace IronPython.Runtime.Operations {
                 NameConverter.GetTypeName(tracker.DeclaringType)));
         }
 
+        public static Exception InstancePropertyAssignmentFromTypeError(PropertyTracker tracker) {
+            if (DynamicHelpers.GetPythonTypeFromType(tracker.DeclaringType).IsPythonType) {
+                return PythonOps.TypeError(
+                    "can't set attributes of built-in/extension type '{0}'",
+                    NameConverter.GetTypeName(tracker.DeclaringType));
+            }
+
+            return new MissingMemberException(string.Format(
+                Resources.InstancePropertyAssignmentFromTypeError,
+                tracker.Name,
+                NameConverter.GetTypeName(tracker.DeclaringType)));
+        }
+
+        public static Exception InstanceFieldAssignmentFromTypeError(FieldTracker field) {
+            Type declaringType = field.DeclaringType!; // instance fields are always declared on a type
+            if (DynamicHelpers.GetPythonTypeFromType(declaringType).IsPythonType) {
+                return PythonOps.TypeError(
+                    "can't set attributes of built-in/extension type '{0}'",
+                    NameConverter.GetTypeName(declaringType));
+            }
+
+            return new MissingMemberException(string.Format(
+                Resources.InstanceFieldAssignmentFromTypeError,
+                field.Name,
+                NameConverter.GetTypeName(declaringType)));
+        }
+
         public static Exception FunctionBadArgumentError(PythonFunction func, int count) {
             return func.BadArgumentError(count);
         }

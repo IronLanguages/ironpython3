@@ -4156,7 +4156,7 @@ namespace IronPython.Runtime.Operations {
                 NameConverter.GetTypeName(tracker.DeclaringType)));
         }
 
-        public static Exception InstanceAssignmentFromTypeError(PropertyTracker tracker) {
+        public static Exception InstancePropertyAssignmentFromTypeError(PropertyTracker tracker) {
             if (DynamicHelpers.GetPythonTypeFromType(tracker.DeclaringType).IsPythonType) {
                 return PythonOps.TypeError(
                     "can't set attributes of built-in/extension type '{0}'",
@@ -4164,7 +4164,7 @@ namespace IronPython.Runtime.Operations {
             }
 
             return new MissingMemberException(string.Format(
-                Resources.InstanceAssignmentFromTypeError,
+                Resources.InstancePropertyAssignmentFromTypeError,
                 tracker.Name,
                 NameConverter.GetTypeName(tracker.DeclaringType)));
         }

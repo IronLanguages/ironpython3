@@ -171,9 +171,9 @@ namespace IronPython {
         /// <summary>
         ///   Looks up a localized string similar to instance property &apos;{0}&apos; of &apos;{1}&apos; can only be assigned to through an instance, not a type.
         /// </summary>
-        internal static string InstanceAssignmentFromTypeError {
+        internal static string InstancePropertyAssignmentFromTypeError {
             get {
-                return ResourceManager.GetString("InstanceAssignmentFromTypeError", resourceCulture);
+                return ResourceManager.GetString("InstancePropertyAssignmentFromTypeError", resourceCulture);
             }
         }
         

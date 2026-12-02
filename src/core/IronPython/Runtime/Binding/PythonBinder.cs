@@ -263,7 +263,7 @@ namespace IronPython.Runtime.Binding {
 
             return ErrorInfo.FromException(
                 Ast.Call(
-                    typeof(PythonOps).GetMethod(nameof(PythonOps.InstanceAssignmentFromTypeError)),
+                    typeof(PythonOps).GetMethod(nameof(PythonOps.InstancePropertyAssignmentFromTypeError)),
                     AstUtils.Constant(tracker)
                 )
             );

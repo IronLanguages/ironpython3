@@ -593,6 +593,26 @@ class CliClassTestCase(IronPythonTestCase):
         self.assertEqual(repr(arr), str(arr))
         self.assertEqual(repr(System.Array[int]([0, 1])), 'Array[int]((0, 1))')
 
+    def test_array_ordering(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1822
+        # ordering comparisons are not supported on System.Array and should raise TypeError
+        # (not SystemError or ValueError), regardless of the contents and lengths of the arrays
+        a0 = System.Array[int]([0])
+        a1 = System.Array[int]([1])
+        a12 = System.Array[int]([1, 2])
+        empty = System.Array[int]([])
+        for x, y in [(a0, a1), (a1, a0), (a0, a0), (a0, a12), (a12, a0), (empty, a0), (a0, empty), (empty, empty),
+                     (a0, System.Array[System.Object]([1])), (a0, [1]), (a0, 1), (a0, None)]:
+            for op in ("<", "<=", ">", ">="):
+                with self.assertRaises(TypeError, msg="{!r} {} {!r}".format(x, op, y)):
+                    eval("x {} y".format(op))
+
+        # equality is unaffected
+        self.assertTrue(a0 == System.Array[int]([0]))
+        self.assertFalse(a0 == a1)
+        self.assertTrue(a0 != a1)
+        self.assertRaises(TypeError, sorted, [a1, a0])
+
 
     def test_strange_inheritance(self):
         """verify that overriding strange methods (such as those that take caller context) doesn't

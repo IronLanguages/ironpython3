@@ -140,16 +140,8 @@ namespace IronPython.Modules {
                 throw PythonOps.KeyError("undefined character name");
             }
 
-            private static bool IsUnifiedIdeograph(int code) {
-                return (0x3400 <= code && code <= 0x4DB5) || // CJK Ideograph Extension A
-                    (0x4E00 <= code && code <= 0x9FEF) || // CJK Ideograph
-                    (0x20000 <= code && code <= 0x2A6D6) || // CJK Ideograph Extension B
-                    (0x2A700 <= code && code <= 0x2B734) || // CJK Ideograph Extension C - 5.2
-                    (0x2B740 <= code && code <= 0x2B81D) || // CJK Ideograph Extension D - 6.0
-                    (0x2B820 <= code && code <= 0x2CEA1) || // CJK Ideograph Extension E - 8.0
-                    (0x2CEB0 <= code && code <= 0x2EBEF) || // CJK Ideograph Extension F - 10.0
-                    (0x30000 <= code && code <= 0x3134A);   // CJK Ideograph Extension G - 13.0
-            }
+            private bool IsUnifiedIdeograph(int code)
+                => TryGetInfo(code, out CharInfo? info) && info.Name.StartsWith("<CJK IDEOGRAPH", StringComparison.Ordinal);
 
             private bool TryLookup(string name, out int code) {
                 code = 0;
@@ -203,7 +195,7 @@ namespace IronPython.Modules {
                     name = $"CJK UNIFIED IDEOGRAPH-{rune:X}";
                     return true;
                 }
-                if (TryGetInfo(rune, out CharInfo? info, excludeRanges: true)) {
+                if (TryGetInfo(rune, out CharInfo? info, excludeRanges: true) && !info.Name.StartsWith('<')) {
                     name = info.Name;
                     return true;
                 }
@@ -390,8 +382,9 @@ namespace IronPython.Modules {
             private void BuildNameLookup() {
                 var lookup = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 foreach (var c in database) {
-                    if (c.Value.Name.StartsWith('<')) continue;
-                    lookup[c.Value.Name] = c.Key;
+                    if (!c.Value.Name.StartsWith('<')) {
+                        lookup[c.Value.Name] = c.Key;
+                    }
                     foreach (var alias in c.Value.Aliases) {
                         lookup[alias] = c.Key;
                     }

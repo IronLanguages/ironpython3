@@ -818,6 +818,47 @@ class ReTest(IronPythonTestCase):
         self.assertEqual(re.search('ab{2,}a', 'abbba').span(), (0,5))
         self.assertEqual(re.search('ab{2,}a', 'aba'), None)
 
+    def test_range_starting_with_escaped_hyphen(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1978
+        # \- as the start of a range, i.e. the range from '-' to the next character
+        self.assertTrue(re.match(r'[\--/]', '-'))
+        self.assertTrue(re.match(r'[\--/]', '.'))
+        self.assertTrue(re.match(r'[\--/]', '/'))
+        self.assertIsNone(re.match(r'[\--/]', ','))
+        self.assertIsNone(re.match(r'[\--/]', '0'))
+        self.assertEqual(re.match(r'[\--/]+', './-x').group(), './-')
+
+        # same as the unescaped start
+        self.assertEqual(re.findall(r'[\--/]', ',-./0'), re.findall(r'[--/]', ',-./0'))
+
+        # negated, other members, several ranges, end of the range escaped
+        self.assertIsNone(re.match(r'[^\--/]', '.'))
+        self.assertTrue(re.match(r'[^\--/]', 'a'))
+        self.assertTrue(re.match(r'[a\--/]', '.'))
+        self.assertTrue(re.match(r'[a\--/]', 'a'))
+        self.assertEqual(re.findall(r'[\--/x\--0]', ',./0x1'), ['.', '/', '0', 'x'])
+        self.assertTrue(re.match(r'[\--\/]', '.'))
+        self.assertTrue(re.match(r'[\--\x2f]', '.'))
+
+        # the range from '-' to '-' and the hyphen at the end
+        self.assertTrue(re.match(r'[\---]', '-'))
+        self.assertIsNone(re.match(r'[\---]', '.'))
+        self.assertTrue(re.match(r'[\--\-]', '-'))
+        self.assertTrue(re.match(r'[\--]', '-'))
+        self.assertIsNone(re.match(r'[\--]', '.'))
+
+        # leading ] and [ are literals, \\ is a backslash
+        self.assertTrue(re.match(r'[]\--/]', '.'))
+        self.assertTrue(re.match(r'[[\--/]', '.'))
+        self.assertTrue(re.match(r'[\\\--/]', '.'))
+        self.assertTrue(re.match(r'[\\\--/]', '\\'))
+
+        # in context
+        self.assertEqual(re.match(r'(a)(?P<x>[\--/]+)(b)[\--/]', 'a.-/b.').groups(), ('a', '.-/', 'b'))
+        self.assertEqual(re.match(r'(?x) [\--/] # comment', '.').group(), '.')
+        self.assertEqual(re.match(r'(?i)[\--/]{2}', './').group(), './')
+        self.assertEqual(re.findall(r'x[\--/]y|[\--/]z', 'x.y-z'), ['x.y', '-z'])
+
     def test_mixed_named_and_unnamed_groups(self):
         example1=r"(?P<one>Blah)"
         example2=r"(?P<one>(Blah))"

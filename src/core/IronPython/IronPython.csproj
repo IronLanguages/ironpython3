@@ -64,6 +64,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Modules\unicodedata\IPyNamedSequences.txt.gz" />
     <EmbeddedResource Include="Modules\unicodedata\IPyUnicodeData.txt.gz" />
     <EmbeddedResource Include="Modules\unicodedata\IPyUnicodeData-3.2.0.txt.gz" />
     <EmbeddedResource Include="..\IronPython.StdLib\lib\importlib\_bootstrap.py" Link="Modules\_bootstrap.py" />

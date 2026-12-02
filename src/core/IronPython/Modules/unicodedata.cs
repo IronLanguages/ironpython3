@@ -60,6 +60,15 @@ namespace IronPython.Modules {
         public static string lookup([NotNone] string name)
             => ucd.lookup(name);
 
+        internal static bool TryLookup(string name, [NotNullWhen(true)] out string? result) {
+            if (ucd.TryLookup(name, out int code)) {
+                result = char.ConvertFromUtf32(code);
+                return true;
+            }
+            result = null;
+            return false;
+        }
+
         public static string name([NotNone] string unichr)
             => ucd.name(unichr);
 
@@ -119,6 +128,7 @@ namespace IronPython.Modules {
 
         [PythonType("unicodedata.UCD")]
         public class UCD {
+            private const string NamedSequencesResourceName = "IronPython.Modules.unicodedata.IPyNamedSequences.txt.gz";
             private const string UnicodedataResourceName = "IronPython.Modules.unicodedata.IPyUnicodeData.txt.gz";
             private const string Unicodedata320ResourceName = "IronPython.Modules.unicodedata.IPyUnicodeData-3.2.0.txt.gz";
             private const string OtherNotAssigned = "Cn";
@@ -126,6 +136,7 @@ namespace IronPython.Modules {
             private Dictionary<int, CharInfo> database;
             private List<RangeInfo> ranges;
             private Dictionary<string, int> nameLookup;
+            private Dictionary<string, string> sequenceLookup;
 
             internal UCD(string version) {
                 unidata_version = version;
@@ -137,13 +148,16 @@ namespace IronPython.Modules {
             public string lookup([NotNone] string name) {
                 if (TryLookup(name, out int code))
                     return char.ConvertFromUtf32(code);
+                if (sequenceLookup.TryGetValue(name, out string? sequence)) {
+                    return sequence;
+                }
                 throw PythonOps.KeyError("undefined character name");
             }
 
             private bool IsUnifiedIdeograph(int code)
                 => TryGetInfo(code, out CharInfo? info) && info.Name.StartsWith("<CJK IDEOGRAPH", StringComparison.Ordinal);
 
-            private bool TryLookup(string name, out int code) {
+            internal bool TryLookup(string name, out int code) {
                 code = 0;
 
                 if (name.StartsWith("CJK UNIFIED IDEOGRAPH-", StringComparison.Ordinal)) {
@@ -392,6 +406,30 @@ namespace IronPython.Modules {
                 nameLookup = lookup;
             }
 
+            [MemberNotNull(nameof(sequenceLookup))]
+            private void BuildSequenceLookup(StreamReader? reader) {
+                var lookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+                if (reader is not null) {
+                    var sep = new char[] { ';' };
+                    StringBuilder sb = new(4);
+                    foreach (var line in reader.ReadLines()) {
+                        if (string.IsNullOrEmpty(line) || line.StartsWith('#')) {
+                            continue;
+                        }
+                        var parts = line.Split(sep);
+                        sb.Clear();
+                        for (int i = 1; i < parts.Length; i++) {
+                            var code = Convert.ToInt32(parts[i], 16);
+                            sb.Append(char.ConvertFromUtf32(code));
+                        }
+                        lookup[parts[0]] = sb.ToString();
+                    }
+                }
+
+                sequenceLookup = lookup;
+            }
+
             internal bool TryGetInfo(int unichr, [NotNullWhen(true)] out CharInfo? charInfo, bool excludeRanges = false) {
                 if (database.TryGetValue(unichr, out charInfo)) return true;
                 if (!excludeRanges) {
@@ -405,15 +443,22 @@ namespace IronPython.Modules {
                 return false;
             }
 
-            [MemberNotNull(nameof(database), nameof(ranges), nameof(nameLookup))]
+            [MemberNotNull(nameof(database), nameof(ranges), nameof(nameLookup), nameof(sequenceLookup))]
             private void EnsureLoaded() {
-                if (database == null || ranges == null || nameLookup == null) {
-                    var rsrc = typeof(unicodedata).Assembly.GetManifestResourceStream(unidata_version == "3.2.0" ? Unicodedata320ResourceName : UnicodedataResourceName)!;
-                    var gzip = new GZipStream(rsrc, CompressionMode.Decompress);
-                    var data = new StreamReader(gzip, Encoding.UTF8);
+                if (database is null || ranges is null || nameLookup is null || sequenceLookup is null) {
+                    using var data = GetStream(unidata_version == "3.2.0" ? Unicodedata320ResourceName : UnicodedataResourceName);
 
                     BuildDatabase(data);
                     BuildNameLookup();
+
+                    using var namedSequencesData = unidata_version == "3.2.0" ? null : GetStream(NamedSequencesResourceName);
+                    BuildSequenceLookup(namedSequencesData);
+                }
+
+                static StreamReader GetStream(string resourceName) {
+                    var rsrc = typeof(unicodedata).Assembly.GetManifestResourceStream(resourceName)!;
+                    var gzip = new GZipStream(rsrc, CompressionMode.Decompress);
+                    return new StreamReader(gzip, Encoding.UTF8);
                 }
             }
         }

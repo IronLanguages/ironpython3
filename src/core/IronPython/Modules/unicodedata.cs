@@ -11,6 +11,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
@@ -68,49 +69,49 @@ namespace IronPython.Modules {
         internal static bool TryGetName(int rune, [NotNullWhen(true)] out string? name)
             => ucd.TryGetName(rune, out name);
 
-        public static int @decimal(char unichr, int @default)
+        public static int @decimal([NotNone] string unichr, int @default)
             => ucd.@decimal(unichr, @default);
 
-        public static int @decimal(char unichr)
+        public static int @decimal([NotNone] string unichr)
             => ucd.@decimal(unichr);
 
-        public static object? @decimal(char unichr, object? @default)
+        public static object? @decimal([NotNone] string unichr, object? @default)
             => ucd.@decimal(unichr, @default);
 
-        public static int digit(char unichr, int @default)
+        public static int digit([NotNone] string unichr, int @default)
             => ucd.digit(unichr, @default);
 
-        public static object? digit(char unichr, object? @default)
+        public static object? digit([NotNone] string unichr, object? @default)
             => ucd.digit(unichr, @default);
 
-        public static int digit(char unichr)
+        public static int digit([NotNone] string unichr)
             => ucd.digit(unichr);
 
-        public static double numeric(char unichr, double @default)
+        public static double numeric([NotNone] string unichr, double @default)
             => ucd.numeric(unichr, @default);
 
-        public static double numeric(char unichr)
+        public static double numeric([NotNone] string unichr)
             => ucd.numeric(unichr);
 
-        public static object? numeric(char unichr, object? @default)
+        public static object? numeric([NotNone] string unichr, object? @default)
             => ucd.numeric(unichr, @default);
 
-        public static string category(char unichr)
+        public static string category([NotNone] string unichr)
             => ucd.category(unichr);
 
-        public static string bidirectional(char unichr)
+        public static string bidirectional([NotNone] string unichr)
             => ucd.bidirectional(unichr);
 
-        public static int combining(char unichr)
+        public static int combining([NotNone] string unichr)
             => ucd.combining(unichr);
 
-        public static string east_asian_width(char unichr)
+        public static string east_asian_width([NotNone] string unichr)
             => ucd.east_asian_width(unichr);
 
-        public static int mirrored(char unichr)
+        public static int mirrored([NotNone] string unichr)
             => ucd.mirrored(unichr);
 
-        public static string decomposition(char unichr)
+        public static string decomposition([NotNone] string unichr)
             => ucd.decomposition(unichr);
 
         public static string normalize([NotNone] string form, [NotNone] string unistr)
@@ -219,8 +220,8 @@ namespace IronPython.Modules {
                 throw PythonOps.TypeError("argument 1 must be a unicode character, not str");
             }
 
-            public int @decimal(char unichr, int @default) {
-                if (TryGetInfo(unichr, out CharInfo? info)) {
+            public int @decimal([NotNone] string unichr, int @default) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info)) {
                     var d = info.Numeric_Value_Decimal;
                     if (d.HasValue) {
                         return d.Value;
@@ -229,8 +230,8 @@ namespace IronPython.Modules {
                 return @default;
             }
 
-            public int @decimal(char unichr) {
-                if (TryGetInfo(unichr, out CharInfo? info)) {
+            public int @decimal([NotNone] string unichr) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info)) {
                     var d = info.Numeric_Value_Decimal;
                     if (d.HasValue) {
                         return d.Value;
@@ -239,8 +240,8 @@ namespace IronPython.Modules {
                 throw PythonOps.ValueError("not a decimal");
             }
 
-            public object? @decimal(char unichr, object? @default) {
-                if (TryGetInfo(unichr, out CharInfo? info)) {
+            public object? @decimal([NotNone] string unichr, object? @default) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info)) {
                     var d = info.Numeric_Value_Decimal;
                     if (d.HasValue) {
                         return d.Value;
@@ -249,8 +250,8 @@ namespace IronPython.Modules {
                 return @default;
             }
 
-            public int digit(char unichr, int @default) {
-                if (TryGetInfo(unichr, out CharInfo? info)) {
+            public int digit([NotNone] string unichr, int @default) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info)) {
                     var d = info.Numeric_Value_Digit;
                     if (d.HasValue) {
                         return d.Value;
@@ -259,8 +260,8 @@ namespace IronPython.Modules {
                 return @default;
             }
 
-            public object? digit(char unichr, object? @default) {
-                if (TryGetInfo(unichr, out CharInfo? info)) {
+            public object? digit([NotNone] string unichr, object? @default) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info)) {
                     var d = info.Numeric_Value_Digit;
                     if (d.HasValue) {
                         return d.Value;
@@ -269,8 +270,8 @@ namespace IronPython.Modules {
                 return @default;
             }
 
-            public int digit(char unichr) {
-                if (TryGetInfo(unichr, out CharInfo? info)) {
+            public int digit([NotNone] string unichr) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info)) {
                     var d = info.Numeric_Value_Digit;
                     if (d.HasValue) {
                         return d.Value;
@@ -279,8 +280,8 @@ namespace IronPython.Modules {
                 throw PythonOps.ValueError("not a digit");
             }
 
-            public double numeric(char unichr, double @default) {
-                if (TryGetInfo(unichr, out CharInfo? info)) {
+            public double numeric([NotNone] string unichr, double @default) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info)) {
                     var d = info.Numeric_Value_Numeric;
                     if (d.HasValue) {
                         return d.Value;
@@ -289,8 +290,8 @@ namespace IronPython.Modules {
                 return @default;
             }
 
-            public double numeric(char unichr) {
-                if (TryGetInfo(unichr, out CharInfo? info)) {
+            public double numeric([NotNone] string unichr) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info)) {
                     var d = info.Numeric_Value_Numeric;
                     if (d.HasValue) {
                         return d.Value;
@@ -299,8 +300,8 @@ namespace IronPython.Modules {
                 throw PythonOps.ValueError("not a numeric character");
             }
 
-            public object? numeric(char unichr, object? @default) {
-                if (TryGetInfo(unichr, out CharInfo? info)) {
+            public object? numeric([NotNone] string unichr, object? @default) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info)) {
                     var d = info.Numeric_Value_Numeric;
                     if (d.HasValue) {
                         return d.Value;
@@ -309,38 +310,38 @@ namespace IronPython.Modules {
                 return @default;
             }
 
-            public string category(char unichr) {
-                if (TryGetInfo(unichr, out CharInfo? info))
+            public string category([NotNone] string unichr) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info))
                     return info.General_Category;
                 return OtherNotAssigned;
             }
 
-            public string bidirectional(char unichr) {
-                if (TryGetInfo(unichr, out CharInfo? info))
+            public string bidirectional([NotNone] string unichr) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info))
                     return info.Bidi_Class;
                 return string.Empty;
             }
 
-            public int combining(char unichr) {
-                if (TryGetInfo(unichr, out CharInfo? info))
+            public int combining([NotNone] string unichr) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info))
                     return info.Canonical_Combining_Class;
                 return 0;
             }
 
-            public string east_asian_width(char unichr) {
-                if (TryGetInfo(unichr, out CharInfo? info))
+            public string east_asian_width([NotNone] string unichr) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info))
                     return info.East_Asian_Width;
                 return string.Empty;
             }
 
-            public int mirrored(char unichr) {
-                if (TryGetInfo(unichr, out CharInfo? info))
+            public int mirrored([NotNone] string unichr) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info))
                     return info.Bidi_Mirrored;
                 return 0;
             }
 
-            public string decomposition(char unichr) {
-                if (TryGetInfo(unichr, out CharInfo? info))
+            public string decomposition([NotNone] string unichr) {
+                if (TryGetInfo(GetRune(unichr), out CharInfo? info))
                     return info.Decomposition_Type;
                 return string.Empty;
             }
@@ -365,13 +366,13 @@ namespace IronPython.Modules {
 
                 foreach (string raw_line in data.ReadLines()) {
                     int n = raw_line.IndexOf('#');
-                    string line = n == -1 ? raw_line : raw_line.Substring(raw_line.Length - n).Trim();
+                    string line = n == -1 ? raw_line : raw_line.Substring(0, n).Trim();
 
                     if (string.IsNullOrEmpty(line))
                         continue;
 
                     var info = line.Split(sep, 2);
-                    var m = Regex.Match(info[0], @"([0-9a-fA-F]{4})\.\.([0-9a-fA-F]{4})");
+                    var m = Regex.Match(info[0], @"([0-9a-fA-F]{4,6})\.\.([0-9a-fA-F]{4,6})");
                     if (m.Success) {
                         // this is a character range
                         int first = Convert.ToInt32(m.Groups[1].Value, 16);
@@ -450,9 +451,9 @@ namespace IronPython.Modules {
             string nvns = info[PropertyIndex.Numeric_Value_Numeric];
             if (nvns != "") {
                 string[] nvna = nvns.Split(new char[] { '/' });
-                double num = double.Parse(nvna[0]);
+                double num = double.Parse(nvna[0], CultureInfo.InvariantCulture);
                 if (nvna.Length > 1) {
-                    double den = double.Parse(nvna[1]);
+                    double den = double.Parse(nvna[1], CultureInfo.InvariantCulture);
                     num /= den;
                 }
 

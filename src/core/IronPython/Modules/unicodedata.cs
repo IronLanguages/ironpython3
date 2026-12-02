@@ -52,8 +52,8 @@ namespace IronPython.Modules {
         internal static void EnsureInitialized() {
             if (ucd == null) {
                 // This is a lie. The version of Unicode depends on the .NET version as well as the OS. The
-                // version of the database stored internally is 6.3, so just say that.
-                Interlocked.CompareExchange(ref ucd, new UCD("6.3.0"), null);
+                // version of the database stored internally is 9.0, so just say that.
+                Interlocked.CompareExchange(ref ucd, new UCD("9.0.0"), null);
             }
         }
 
@@ -323,7 +323,7 @@ namespace IronPython.Modules {
             public string east_asian_width([NotNone] string unichr) {
                 if (TryGetInfo(GetRune(unichr), out CharInfo? info))
                     return info.East_Asian_Width;
-                return string.Empty;
+                return "N";
             }
 
             public int mirrored([NotNone] string unichr) {

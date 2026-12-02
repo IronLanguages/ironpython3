@@ -141,6 +141,7 @@ namespace IronPython.Compiler {
             var sourceUnit = DefaultContext.DefaultPythonContext.CreateSnippet("(" + code + ")", "<string>", SourceCodeKind.Expression);
             var context = new CompilerContext(sourceUnit, _context.Options, _context.Errors, _context.ParserSink);
             using var parser = CreateParser(context, new PythonOptions());
+            parser._privatePrefix = _privatePrefix; // private names are mangled as in the surrounding code
             var ast = parser.ParseSingleStatement();
             _hasNamedExpressions |= !ast.SkipNamedExpressionCheck;
             _hasStarExpressions |= !ast.SkipStarredExpressionCheck;

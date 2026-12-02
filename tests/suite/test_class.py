@@ -3268,4 +3268,44 @@ class ClassTest(IronPythonTestCase):
         self.assertEqual(C.b, 10)
         self.assertEqual(x, 10)
 
+    def test_private_names_in_fstrings(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1421
+        class C:
+            __a = 'class attribute'
+            from_body = f"{__a}"
+
+            def __init__(self):
+                self.__x = 1
+                self.__w = 5
+
+            def __m(self):
+                return 'method'
+
+            def run(self):
+                __y = 2
+                def inner():
+                    return f"{__y}{self.__x}"
+                return [f"{self.__x}", f"{__y}", f"{self.__x!r}", f"{self.__x:{self.__w}}", f"{self.__m()}",
+                        f"{f'{self.__x}'}", f"{(lambda __z: __z + self.__x)(1)}", f"{self.__class__.__name__}", inner()]
+
+        self.assertEqual(C.from_body, 'class attribute')
+        self.assertEqual(C().run(), ['1', '2', '1', '    1', 'method', '1', '2', 'C', '21'])
+
+        # the mangling follows the innermost class and ignores its leading underscores
+        class _Outer:
+            class _Inner:
+                def run(self):
+                    self.__n = 3
+                    return f"{self.__n}"
+
+            def run(self):
+                self.__o = 4
+                return f"{self.__o}"
+
+        inner, outer = _Outer._Inner(), _Outer()
+        self.assertEqual(inner.run(), '3')
+        self.assertEqual(outer.run(), '4')
+        self.assertIn('_Inner__n', vars(inner))
+        self.assertIn('_Outer__o', vars(outer))
+
 run_test(__name__)

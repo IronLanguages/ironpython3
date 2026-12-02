@@ -948,6 +948,19 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
             return site;
         }
 
+        /// <summary>
+        /// Gets an attribute the same way the attribute access operator does, so that
+        /// the exception raised if that fails is preserved.
+        /// </summary>
+        internal object GetBoundAttr(CodeContext context, object o, string name) {
+            PythonSiteCache siteCache = IsSystemType
+                ? context.LanguageContext.GetSiteCacheForSystemType(UnderlyingSystemType)
+                : _siteCache;
+            CallSite<Func<CallSite, object, CodeContext, object>> site = siteCache.GetGetMemberSite(context, name);
+
+            return site.Target(site, o, context);
+        }
+
         internal bool TryGetBoundAttr(CodeContext context, object o, string name, out object ret) {
             CallSite<Func<CallSite, object, CodeContext, object>> site =
                 GetTryGetMemberSite(context, name);

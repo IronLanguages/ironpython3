@@ -912,60 +912,6 @@ namespace IronPython.Modules {
             return opts;
         }
 
-        /// <summary>
-        /// .NET does not accept a range that starts with an escaped hyphen in a character class
-        /// (<c>[\--/]</c> does not match <c>.</c>, see https://github.com/dotnet/runtime/issues/108335).
-        /// Such a range is rewritten as the hyphen followed by a range that starts with the next character
-        /// (<c>[\-.-/]</c>) in the character class that starts at <paramref name="start"/>.
-        /// </summary>
-        private static string FixEscapedHyphenRangeStart(string pattern, int start) {
-            Debug.Assert(pattern[start] == '[');
-
-            int i = start + 1;
-            if (i < pattern.Length && pattern[i] == '^') i++;
-            if (i < pattern.Length && pattern[i] == ']') i++; // a leading ] is a literal
-
-            StringBuilder? sb = null;
-            int copied = start; // pattern up to this index has been copied to sb
-
-            while (i < pattern.Length && pattern[i] != ']') {
-                if (pattern[i] != '\\' || i + 1 >= pattern.Length) {
-                    i++;
-                    continue;
-                }
-
-                // an escape sequence
-                if (pattern[i + 1] == '-' && i + 3 < pattern.Length && pattern[i + 2] == '-' && pattern[i + 3] != ']') {
-                    sb ??= new StringBuilder(pattern, 0, start, pattern.Length + 4);
-                    int end; // end of the range
-                    if (pattern[i + 3] == '-') {
-                        end = i + 4;
-                    } else if (pattern[i + 3] == '\\' && i + 4 < pattern.Length && pattern[i + 4] == '-') {
-                        end = i + 5;
-                    } else {
-                        end = -1;
-                    }
-
-                    sb.Append(pattern, copied, i - copied);
-                    if (end >= 0) {
-                        // range from hyphen to hyphen, i.e. just the hyphen
-                        sb.Append("\\-");
-                        copied = i = end;
-                    } else {
-                        // the hyphen and a range starting with the next character, the end of the range is copied as is
-                        sb.Append("\\-.");
-                        copied = i += 2;
-                    }
-                } else {
-                    i += 2;
-                }
-            }
-
-            if (sb is null) return pattern;
-            sb.Append(pattern, copied, pattern.Length - copied);
-            return sb.ToString();
-        }
-
         private static readonly char[] _endOfLineChars = new[] { '\r', '\n' };
         private static readonly char[] _preParsedChars = new[] { '(', '{', '[', ']' };
         private const string _mangledNamedGroup = "___PyRegexNameMangled";
@@ -1068,7 +1014,6 @@ namespace IronPython.Modules {
                         }
                         break;
                     case '[':
-                        if (!isCharList) pattern = FixEscapedHyphenRangeStart(pattern, nameIndex);
                         nameIndex++;
                         isCharList = true;
                         break;
@@ -1214,6 +1159,11 @@ namespace IronPython.Modules {
                     case 'B':
                     case '\\':
                         // known escape sequences, leave escaped.
+                        break;
+                    case '-':
+                        // .NET does not handle an escaped hyphen as the start of a range in a character class
+                        // (https://github.com/dotnet/runtime/issues/108335), but it does handle its numeric escape
+                        pattern = pattern.Remove(cur, 1).Insert(cur, "x2D");
                         break;
                     case 'Z':
                         // /Z matches "end of string" in Python, replace with /z which is the .NET equivalent

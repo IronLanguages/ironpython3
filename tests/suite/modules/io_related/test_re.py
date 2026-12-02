@@ -853,6 +853,23 @@ class ReTest(IronPythonTestCase):
         self.assertTrue(re.match(r'[\\\--/]', '.'))
         self.assertTrue(re.match(r'[\\\--/]', '\\'))
 
+        # \- ends the previous range, so the '-' after it is a literal, not the start of a new range
+        for pattern in (r'[+-\--/]', r'[ -\--9]', r'[!-\--/]'):
+            self.assertIsNone(re.match(pattern, '.'), pattern)
+            self.assertTrue(re.match(pattern, '-'), pattern)
+
+        # range from \- to a hyphen written as a numeric escape
+        self.assertTrue(re.match(r'[\--\x2d]', '-'))
+        self.assertTrue(re.match(r'[\--\055]', '-'))
+
+        # escaped hyphen before [ and outside of a character class
+        self.assertEqual(re.findall(r'[a\-[b]]', 'a-[b]'), ['b]'])
+        self.assertTrue(re.match(r'a\-b\\-', 'a-b\\-'))
+
+        # other modes
+        self.assertTrue(re.match(r'[\--/]', '.', re.ASCII))
+        self.assertTrue(re.match(br'[\--/]', b'.'))
+
         # in context
         self.assertEqual(re.match(r'(a)(?P<x>[\--/]+)(b)[\--/]', 'a.-/b.').groups(), ('a', '.-/', 'b'))
         self.assertEqual(re.match(r'(?x) [\--/] # comment', '.').group(), '.')

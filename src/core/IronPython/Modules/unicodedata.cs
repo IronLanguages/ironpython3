@@ -151,7 +151,7 @@ namespace IronPython.Modules {
                 if (sequenceLookup.TryGetValue(name, out string? sequence)) {
                     return sequence;
                 }
-                throw PythonOps.KeyError("undefined character name");
+                throw PythonOps.KeyError($"undefined character name '{name}'");
             }
 
             private bool IsUnifiedIdeograph(int code)
@@ -217,13 +217,13 @@ namespace IronPython.Modules {
                 return false;
             }
 
-            private int GetRune(string unichr) {
+            private static int GetRune(string unichr, [CallerMemberName] string? caller = null) {
                 if (unichr.Length == 1) {
                     return unichr[0];
                 } else if (unichr.Length == 2 && char.IsSurrogatePair(unichr, 0)) {
                     return char.ConvertToUtf32(unichr, 0);
                 }
-                throw PythonOps.TypeError("argument 1 must be a unicode character, not str");
+                throw PythonOps.TypeError($"{caller}() argument must be a unicode character, not str");
             }
 
             public int @decimal([NotNone] string unichr, int @default) {
@@ -358,7 +358,7 @@ namespace IronPython.Modules {
                     "NFD" => NormalizationForm.FormD,
                     "NFKC" => NormalizationForm.FormKC,
                     "NFKD" => NormalizationForm.FormKD,
-                    _ => throw new ArgumentException("Invalid normalization form " + form, nameof(form)),
+                    _ => throw PythonOps.ValueError("invalid normalization form"),
                 };
                 return unistr.Normalize(nf);
             }

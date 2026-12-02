@@ -19,7 +19,6 @@ def load_tests(loader, standard_tests, pattern):
         failing_tests = [
             test.test_unicode.UnicodeTest('test_capitalize'),
             test.test_unicode.UnicodeTest('test_case_operation_overflow'),
-            test.test_unicode.UnicodeTest('test_casefold'),
             test.test_unicode.UnicodeTest('test_center'),
             test.test_unicode.UnicodeTest('test_codecs_errors'),
             test.test_unicode.UnicodeTest('test_codecs_utf7'),

@@ -1160,6 +1160,11 @@ namespace IronPython.Modules {
                     case '\\':
                         // known escape sequences, leave escaped.
                         break;
+                    case '-':
+                        // .NET does not handle an escaped hyphen as the start of a range in a character class
+                        // (https://github.com/dotnet/runtime/issues/108335), but it does handle its numeric escape
+                        pattern = pattern.Remove(cur, 1).Insert(cur, "x2D");
+                        break;
                     case 'Z':
                         // /Z matches "end of string" in Python, replace with /z which is the .NET equivalent
                         pattern = pattern.Remove(cur, 1).Insert(cur, "z");

@@ -418,7 +418,7 @@ Noteworthy: None is the `nil' object; Ellipsis represents `...' in slices.";
         public static PythonType frozenset => TypeCache.FrozenSet;
 
         public static object? getattr(CodeContext/*!*/ context, object? o, [NotNone] string name) {
-            return DynamicHelpers.GetPythonType(o).GetBoundAttr(context, o, name);
+            return PythonOps.GetBoundAttr(context, o, name);
         }
 
         public static object? getattr(CodeContext/*!*/ context, object? o, [NotNone] string name, object? def) {

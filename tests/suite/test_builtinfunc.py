@@ -102,6 +102,13 @@ class BuiltinsTest2(IronPythonTestCase):
             self.assertEqual(getattr(obj, 'x', 'default'), 'default')
             self.assertFalse(hasattr(obj, 'x'))
 
+        # other lookups of an attribute by name preserve the exception as well
+        import operator
+        for lookup in (operator.attrgetter('x'), operator.methodcaller('x'), '{0.x}'.format):
+            with self.assertRaises(AttributeError) as cm:
+                lookup(Property())
+            self.assertEqual(cm.exception.args, ("from property",))
+
         # same message as the attribute access operator for a missing attribute
         for obj in (object(), 1, int, sys, None):
             with self.assertRaises(AttributeError) as dot:

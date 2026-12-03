@@ -1129,11 +1129,7 @@ namespace IronPython.Runtime.Operations {
         }
 
         public static object GetBoundAttr(CodeContext/*!*/ context, object? o, string name) {
-            if (!DynamicHelpers.GetPythonType(o).TryGetBoundAttr(context, o, name, out object ret)) {
-                throw PythonOps.AttributeError("'{0}' object has no attribute '{1}'", PythonOps.GetPythonTypeName(o), name);
-            }
-
-            return ret;
+            return DynamicHelpers.GetPythonType(o).GetBoundAttr(context, o, name);
         }
 
         public static void ObjectSetAttribute(CodeContext/*!*/ context, object o, string name, object value) {

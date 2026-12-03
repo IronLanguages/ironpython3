@@ -912,6 +912,49 @@ namespace IronPython.Modules {
             return opts;
         }
 
+        /// <summary>
+        /// Escapes the '[' characters that are literals inside a character class.
+        /// .NET reads "-[" inside a character class as the start of a class subtraction.
+        /// </summary>
+        private static string EscapeBracketsInCharacterClasses(string pattern) {
+            StringBuilder? sb = null;
+            int copied = 0; // pattern up to this index has been copied to sb
+            bool isCharClass = false;
+
+            for (int i = 0; i < pattern.Length; i++) {
+                switch (pattern[i]) {
+                    case '\\':
+                        i++; // skip the escaped character
+                        break;
+                    case '[':
+                        if (isCharClass) {
+                            sb ??= new StringBuilder(pattern.Length + 4);
+                            sb.Append(pattern, copied, i - copied).Append('\\');
+                            copied = i;
+                        } else {
+                            isCharClass = true;
+                            if (i + 1 < pattern.Length && pattern[i + 1] == '^') i++;
+                            if (i + 1 < pattern.Length && pattern[i + 1] == ']') i++; // a leading ] is a literal
+                        }
+                        break;
+                    case ']':
+                        isCharClass = false;
+                        break;
+                    case '(':
+                        // the content of a comment is not part of the expression
+                        if (!isCharClass && string.CompareOrdinal(pattern, i, "(?#", 0, 3) == 0) {
+                            int end = pattern.IndexOf(')', i);
+                            if (end >= 0) i = end;
+                        }
+                        break;
+                }
+            }
+
+            if (sb is null) return pattern;
+            sb.Append(pattern, copied, pattern.Length - copied);
+            return sb.ToString();
+        }
+
         private static readonly char[] _endOfLineChars = new[] { '\r', '\n' };
         private static readonly char[] _preParsedChars = new[] { '(', '{', '[', ']' };
         private const string _mangledNamedGroup = "___PyRegexNameMangled";
@@ -1193,7 +1236,7 @@ namespace IronPython.Modules {
                 }
             }
 
-            return pattern;
+            return EscapeBracketsInCharacterClasses(pattern);
 
             bool MaybeParseFlags(ReadOnlySpan<char> pattern, out int consumed, out ReFlags flags) {
                 consumed = default;

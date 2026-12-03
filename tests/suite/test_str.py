@@ -439,11 +439,14 @@ class StrTest(IronPythonTestCase):
         self.assertEqual("\u0149".casefold(), "\u02bcn")
         # non-BMP characters not in the folding table must survive intact
         self.assertEqual("A\xdf\U00010000Z".casefold(), "ass\U00010000z")
-        # casefold relies on lower() for characters outside the table, and lower() does not handle non-BMP characters on .NET Framework/Mono
-        if "\U00010400".lower() == "\U00010428":
-            self.assertEqual("\U00010400".casefold(), "\U00010428")  # DESERET CAPITAL LETTER LONG I
-            self.assertEqual("A\xdf\U00010400Z".casefold(), "ass\U00010428z")
+        self.assertEqual("\U00010400".casefold(), "\U00010428")  # DESERET CAPITAL LETTER LONG I
+        self.assertEqual("A\xdf\U00010400Z".casefold(), "ass\U00010428z")
         self.assertEqual("\xb5".casefold(), "\u03bc")  # MICRO SIGN
+        self.assertEqual("\u0130".casefold(), "i\u0307")  # LATIN CAPITAL LETTER I WITH DOT ABOVE
+        # Cherokee folds to uppercase
+        self.assertEqual("\u13a0".casefold(), "\u13a0")  # CHEROKEE LETTER A
+        self.assertEqual("\uab70".casefold(), "\u13a0")  # CHEROKEE SMALL LETTER A
+        self.assertEqual("\u13f8".casefold(), "\u13f0")  # CHEROKEE SMALL LETTER YE
         self.assertTrue("\xdf".casefold() == "SS".casefold())
 
         class mystr(str): pass

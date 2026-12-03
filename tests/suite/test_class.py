@@ -3268,6 +3268,41 @@ class ClassTest(IronPythonTestCase):
         self.assertEqual(C.b, 10)
         self.assertEqual(x, 10)
 
+    def test_reverse_operator_returning_not_implemented(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1479
+        import operator
+        calls = []
+        def subclass(base, name):
+            def method(self, other):
+                calls.append(name)
+                return NotImplemented
+            return type('sub', (base,), {name: method})
+
+        operators = ('add', 'sub', 'mul', 'truediv', 'floordiv', 'mod', 'pow', 'and_', 'or_', 'xor', 'lshift', 'rshift')
+        for name in operators:
+            op = getattr(operator, name)
+            sub = subclass(int, '__r%s__' % name.rstrip('_'))
+            for left in (6, 2**70):
+                del calls[:]
+                self.assertEqual(op(left, sub(2)), op(left, 2))
+                self.assertEqual(len(calls), 1) # the reverse operator is tried first
+
+        for name in ('add', 'sub', 'mul', 'truediv'):
+            sub = subclass(float, '__r%s__' % name)
+            self.assertEqual(getattr(operator, name)(6.0, sub(2.0)), getattr(operator, name)(6.0, 2.0))
+
+        for left, right in (([1], [2]), ((1,), (2,)), (b'a', b'b')):
+            del calls[:]
+            self.assertEqual(left + subclass(type(right), '__radd__')(right), left + right)
+            self.assertEqual(calls, ['__radd__'])
+
+        # nothing to fall back to
+        class R:
+            def __radd__(self, other): return NotImplemented
+        for left in (1, 'a', [1], (), R()):
+            with self.assertRaises(TypeError):
+                left + R()
+
     def test_private_names_in_fstrings(self):
         # https://github.com/IronLanguages/ironpython3/issues/1421
         class C:

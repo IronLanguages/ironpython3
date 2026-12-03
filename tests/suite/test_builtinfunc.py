@@ -67,6 +67,56 @@ class BuiltinsTest2(IronPythonTestCase):
         self.assertTrue(not callable(C.x))
         self.assertTrue(not callable(__builtins__))
 
+    def test_getattr_preserves_attribute_error(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1353
+        calls = []
+        class GetAttr:
+            def __getattr__(self, name):
+                calls.append(name)
+                raise AttributeError("from __getattr__", name)
+
+        class GetAttribute:
+            def __getattribute__(self, name):
+                raise AttributeError("from __getattribute__")
+
+        class Property:
+            @property
+            def x(self):
+                raise AttributeError("from property")
+
+        class Meta(type):
+            def __getattr__(cls, name):
+                raise AttributeError("from metaclass")
+
+        class WithMeta(metaclass=Meta): pass
+
+        for obj, args in [(GetAttr(), ("from __getattr__", "x")), (GetAttribute(), ("from __getattribute__",)),
+                          (Property(), ("from property",)), (WithMeta, ("from metaclass",))]:
+            with self.assertRaises(AttributeError) as cm:
+                getattr(obj, 'x')
+            self.assertEqual(cm.exception.args, args)
+        self.assertEqual(calls, ['x']) # __getattr__ is invoked only once
+
+        # the default value and hasattr are not affected
+        for obj in (GetAttr(), GetAttribute(), Property(), WithMeta):
+            self.assertEqual(getattr(obj, 'x', 'default'), 'default')
+            self.assertFalse(hasattr(obj, 'x'))
+
+        # other lookups of an attribute by name preserve the exception as well
+        import operator
+        for lookup in (operator.attrgetter('x'), operator.methodcaller('x'), '{0.x}'.format):
+            with self.assertRaises(AttributeError) as cm:
+                lookup(Property())
+            self.assertEqual(cm.exception.args, ("from property",))
+
+        # same message as the attribute access operator for a missing attribute
+        for obj in (object(), 1, int, sys, None):
+            with self.assertRaises(AttributeError) as dot:
+                obj.nope
+            with self.assertRaises(AttributeError) as func:
+                getattr(obj, 'nope')
+            self.assertEqual(str(func.exception), str(dot.exception))
+
     def test_callable_oldclass(self):
         # for class instances, callable related to whether the __call__ attribute is defined.
         # This can be mutated at runtime.

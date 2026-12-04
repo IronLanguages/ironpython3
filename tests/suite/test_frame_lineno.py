@@ -6,17 +6,16 @@
 Test that frames report their current line.
 
 In IronPython, so far only compiled code does, other than generators and async code, so the test needs code compiled
-up front: -X NoAdaptiveCompilation or -X Debug.
+up front: -X NoAdaptiveCompilation or -X Debug. test_frame_lineno_debug runs the same tests with -X Debug.
 """
 
-import subprocess
 import sys
 import threading
 import traceback
 import unittest
 import warnings
 
-from iptest import IronPythonTestCase, is_cli, run_test, skipUnlessIronPython
+from iptest import IronPythonTestCase, is_cli, run_test
 
 if is_cli:
     import clr
@@ -97,15 +96,5 @@ class FrameLinenoTest(IronPythonTestCase):
         ns = {'sys': sys}
         exec('x = 1\nline = sys._getframe().f_lineno', ns)
         self.assertEqual(ns['line'], 2)
-
-@skipUnlessIronPython()
-@unittest.skipIf(debug_mode, 'already in debug mode')
-class DebugFrameLinenoTest(IronPythonTestCase):
-    def test_debug(self):
-        # runs the tests above in debug mode, which compiles the code with debug symbols
-        process = subprocess.Popen([sys.executable, '-X', 'Debug', __file__], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        output = process.communicate()[0]
-        self.assertEqual(process.returncode, 0, output.decode())
-        self.assertIn(b'OK (skipped=2)', output) # only this test and test_exec are skipped there
 
 run_test(__name__)

@@ -197,7 +197,7 @@ Handle an exception by displaying it with a traceback on sys.stderr._")]
                             cur
                         );
 
-                        stack[i] = new FunctionStack(elem.Context, elem.Code, cur);
+                        stack[i] = elem.WithFrame(cur);
                     }
                 }
                 return cur;

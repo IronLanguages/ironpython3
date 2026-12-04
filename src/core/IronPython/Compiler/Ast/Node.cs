@@ -316,8 +316,12 @@ namespace IronPython.Compiler.Ast {
         /// <summary>
         /// Creates a method frame for tracking purposes and enforces recursion
         /// </summary>
-        internal static MSAst.Expression AddFrame(MSAst.Expression localContext, MSAst.Expression codeObject, MSAst.Expression body)
-            => new FramedCodeExpression(localContext, codeObject, body, inGenerator: false);
+        /// <param name="publishLineNumber">
+        ///   Whether compiled code publishes its current line through the frame. It requires <see cref="LineNumberExpression"/> to be
+        ///   declared around the frame, which <see cref="ScopeStatement.WrapScopeStatements"/> does for code that can throw.
+        /// </param>
+        internal static MSAst.Expression AddFrame(MSAst.Expression localContext, MSAst.Expression codeObject, MSAst.Expression body, bool publishLineNumber = true)
+            => new FramedCodeExpression(localContext, codeObject, body, inGenerator: false, publishLineNumber);
 
         /// <summary>
         ///   Creates a method frame for the body of a generator, which hands the frame over to its <see cref="PythonGenerator"/>.
@@ -328,7 +332,7 @@ namespace IronPython.Compiler.Ast {
         ///   and removes it when the body finishes.
         /// </remarks>
         internal static MSAst.Expression AddGeneratorFrame(MSAst.Expression localContext, MSAst.Expression codeObject, MSAst.Expression body)
-            => new FramedCodeExpression(localContext, codeObject, body, inGenerator: true);
+            => new FramedCodeExpression(localContext, codeObject, body, inGenerator: true, publishLineNumber: false);
 
 #if FEATURE_NET_ASYNC
         /// <summary>
@@ -340,7 +344,7 @@ namespace IronPython.Compiler.Ast {
         ///   The <see cref="AsyncBodyFrame"/>, the observer of the body's driver, moves the frame along with the body.
         /// </remarks>
         internal static MSAst.Expression AddAsyncFrame(MSAst.Expression localContext, MSAst.Expression asyncFrame, MSAst.Expression codeObject, MSAst.Expression body)
-            => new FramedCodeExpression(localContext, codeObject, body, inGenerator: false, asyncFrame);
+            => new FramedCodeExpression(localContext, codeObject, body, inGenerator: false, publishLineNumber: false, asyncFrame);
 #endif
 
         /// <summary>
@@ -359,17 +363,30 @@ namespace IronPython.Compiler.Ast {
             }
         }
 
-        private sealed class FramedCodeExpression : MSAst.Expression {
+        /// <remarks>
+        ///   Compiled code that can't suspend publishes its current line through its frame stack entry, as a pointer to
+        ///   <see cref="LineNumberExpression"/>, which is a local of the compiled method. Interpreted code doesn't, since the
+        ///   interpreter keeps its locals in the interpreted frame and passes a reference to a copy of the variable.
+        /// </remarks>
+        private sealed class FramedCodeExpression : MSAst.Expression, IInstructionProvider {
             private readonly MSAst.Expression _localContext, _codeObject;
-            private readonly bool _inGenerator;
+            private readonly bool _inGenerator, _publishLineNumber;
 
             // For an async body: the AsyncBodyFrame the body hands its frame over to.
             private readonly MSAst.Expression? _asyncFrame;
 
-            public FramedCodeExpression(MSAst.Expression localContext, MSAst.Expression codeObject, MSAst.Expression body, bool inGenerator, MSAst.Expression? asyncFrame = null) {
+            // Where dynamic code isn't supported, LambdaExpression.Compile interprets the lambda, so its locals aren't on the stack.
+#if NET
+            private static bool CanPublishLineNumber => System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported;
+#else
+            private static bool CanPublishLineNumber => true;
+#endif
+
+            public FramedCodeExpression(MSAst.Expression localContext, MSAst.Expression codeObject, MSAst.Expression body, bool inGenerator, bool publishLineNumber, MSAst.Expression? asyncFrame = null) {
                 _localContext = localContext;
                 _codeObject = codeObject;
                 _inGenerator = inGenerator;
+                _publishLineNumber = publishLineNumber;
                 _asyncFrame = asyncFrame;
                 Body = body;
             }
@@ -378,7 +395,11 @@ namespace IronPython.Compiler.Ast {
 
             public MSAst.Expression Body { get; }
 
-            public override MSAst.Expression Reduce() {
+            public override MSAst.Expression Reduce() => Reduce(publishLineNumber: _publishLineNumber && CanPublishLineNumber);
+
+            void IInstructionProvider.AddInstructions(LightCompiler compiler) => compiler.Compile(Reduce(publishLineNumber: false));
+
+            private MSAst.Expression Reduce(bool publishLineNumber) {
                 if (_inGenerator) {
                     return Ast.Block(
                         Ast.Call(
@@ -414,11 +435,7 @@ namespace IronPython.Compiler.Ast {
                     AstUtils.Try(
                         Ast.Assign(
                             FunctionStackVariable,
-                            Ast.Call(
-                                AstMethods.PushFrame,
-                                _localContext,
-                                Ast.Assign(code, _codeObject)
-                            )
+                            PushFrame(Ast.Assign(code, _codeObject), publishLineNumber)
                         ),
                         Body
                     ).Finally(
@@ -434,27 +451,33 @@ namespace IronPython.Compiler.Ast {
                 return AstUtils.Try(
                     Ast.Assign(
                         FunctionStackVariable,
-                        Ast.Call(
-                            AstMethods.PushFrame,
-                            _localContext,
-                            _codeObject
-                        )
+                        PushFrame(_codeObject, publishLineNumber)
                     ),
                     Body
                 ).Finally(
                     Ast.Call(
-                        FunctionStackVariable,
-                        typeof(List<FunctionStack>).GetMethod(nameof(List<FunctionStack>.RemoveAt))!,
-                        Ast.Add(
-                            Ast.Property(
-                                FunctionStackVariable,
-                                "Count"
-                            ),
-                            Ast.Constant(-1)
-                        )
+                        AstMethods.PopFrame,
+                        FunctionStackVariable
                     )
                 );
 #endif
+            }
+
+            private MSAst.Expression PushFrame(MSAst.Expression codeObject, bool publishLineNumber) {
+                if (publishLineNumber) {
+                    return Ast.Call(
+                        AstMethods.PushFrameWithLineNumber,
+                        _localContext,
+                        codeObject,
+                        LineNumberExpression
+                    );
+                }
+
+                return Ast.Call(
+                    AstMethods.PushFrame,
+                    _localContext,
+                    codeObject
+                );
             }
 
             public override Type Type => Body.Type;
@@ -468,7 +491,7 @@ namespace IronPython.Compiler.Ast {
                 var asyncFrame = visitor.Visit(_asyncFrame);
 
                 if (localContext != _localContext || _codeObject != codeObject || body != Body || asyncFrame != _asyncFrame) {
-                    return new FramedCodeExpression(localContext, codeObject, body, _inGenerator, asyncFrame);
+                    return new FramedCodeExpression(localContext, codeObject, body, _inGenerator, _publishLineNumber, asyncFrame);
                 }
 
                 return this;

@@ -232,8 +232,8 @@ namespace IronPython.Runtime.Exceptions {
                 for (int i = stack.Count - 1; i >= 0; i--) {
                     FunctionStack entry = stack[i];
                     if (entry.Frame == this) {
-                        if (entry.LineNumber != null) {
-                            return *entry.LineNumber;
+                        if (entry.LineNumberPtr != null) {
+                            return *entry.LineNumberPtr;
                         }
                         break;
                     }
@@ -243,12 +243,13 @@ namespace IronPython.Runtime.Exceptions {
         }
 
         /// <summary>
-        ///   Saves the current line that the code of this frame publishes through <paramref name="entry"/>, if any, so that the frame
-        ///   still reports it after the entry is removed from the frame stack.
+        ///   Saves the current line that the code of this frame publishes through <paramref name="lineNumberPtr"/>, the
+        ///   <see cref="FunctionStack.LineNumberPtr"/> of its entry, if any, so that the frame still reports it after the entry is removed
+        ///   from the frame stack.
         /// </summary>
-        internal unsafe void SaveLineNumber(FunctionStack entry) {
-            if (entry.LineNumber != null) {
-                _lineNo = *entry.LineNumber;
+        internal unsafe void SaveLineNumber(int* lineNumberPtr) {
+            if (lineNumberPtr != null) {
+                _lineNo = *lineNumberPtr;
             }
         }
 

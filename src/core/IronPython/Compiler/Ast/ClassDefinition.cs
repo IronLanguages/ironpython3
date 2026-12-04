@@ -49,6 +49,16 @@ namespace IronPython.Compiler.Ast {
 
         public override string Name => _name;
 
+        /// <summary>
+        /// The name of the variable the class is bound to. It differs from <see cref="Name"/>
+        /// if the name is private and gets mangled because it is defined in a class.
+        /// </summary>
+        internal string BindingName {
+            get => _bindingName ?? Name;
+            set => _bindingName = value;
+        }
+        private string? _bindingName;
+
         public IReadOnlyList<Expression> Bases => _bases;
 
         public IReadOnlyList<Keyword> Keywords => _keywords;

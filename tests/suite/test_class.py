@@ -3268,6 +3268,37 @@ class ClassTest(IronPythonTestCase):
         self.assertEqual(C.b, 10)
         self.assertEqual(x, 10)
 
+    def test_private_function_and_class_names(self):
+        # the variable a private function or class is bound to is mangled, but not its __name__
+        def decorator(f): return f
+
+        class _C:
+            def __method(self): return 'method'
+            @decorator
+            def __decorated(self): pass
+            async def __coroutine(self): pass
+
+            class __Nested:
+                def set(self):
+                    self.__x = 1
+                    return self
+
+            def run(self):
+                def __function(): pass
+                class __Local:
+                    def set(self):
+                        self.__y = 2
+                        return self
+                coroutine = self.__coroutine()
+                coroutine.close()
+                return (__function.__name__, __Local.__name__, coroutine.__name__, self.__method(),
+                        sorted(vars(__Local().set())), sorted(vars(_C.__Nested().set())))
+
+        for name in ('method', 'decorated', 'coroutine'):
+            self.assertEqual(getattr(_C, '_C__' + name).__name__, '__' + name)
+        self.assertEqual(_C._C__Nested.__name__, '__Nested')
+        self.assertEqual(_C().run(), ('__function', '__Local', '__coroutine', 'method', ['_Local__y'], ['_Nested__x']))
+
     def test_private_names_in_fstrings(self):
         # https://github.com/IronLanguages/ironpython3/issues/1421
         class C:

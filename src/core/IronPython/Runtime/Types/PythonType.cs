@@ -895,12 +895,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         }
 
         internal bool TryGetLength(CodeContext context, object o, out int length) {
-            CallSite<Func<CallSite, CodeContext, object, object>> lenSite;
-            if (IsSystemType) {
-                lenSite = context.LanguageContext.GetSiteCacheForSystemType(UnderlyingSystemType).GetLenSite(context);
-            } else {
-                lenSite = _siteCache.GetLenSite(context);
-            }
+            var lenSite = GetSiteCache(context).GetLenSite(context);
 
             PythonTypeSlot lenSlot = _lenSlot;
             if (lenSlot == null && !PythonOps.TryResolveTypeSlot(context, this, "__len__", out lenSlot)) {
@@ -935,35 +930,22 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
             return _eqSite.Target(_eqSite, self, other);
         }
 
-        internal CallSite<Func<CallSite, object, CodeContext, object>> GetTryGetMemberSite(
-                CodeContext context, string name) {
-            CallSite<Func<CallSite, object, CodeContext, object>> site;
-            if (IsSystemType) {
-                site = context.LanguageContext
-                    .GetSiteCacheForSystemType(UnderlyingSystemType)
-                    .GetTryGetMemberSite(context, name);
-            } else {
-                site = _siteCache.GetTryGetMemberSite(context, name);
-            }
-            return site;
-        }
+        private PythonSiteCache GetSiteCache(CodeContext context)
+            => IsSystemType
+                ? context.LanguageContext.GetSiteCacheForSystemType(UnderlyingSystemType)
+                : _siteCache;
 
         /// <summary>
         /// Gets an attribute the same way the attribute access operator does, so that
         /// the exception raised if that fails is preserved.
         /// </summary>
         internal object GetBoundAttr(CodeContext context, object o, string name) {
-            PythonSiteCache siteCache = IsSystemType
-                ? context.LanguageContext.GetSiteCacheForSystemType(UnderlyingSystemType)
-                : _siteCache;
-            CallSite<Func<CallSite, object, CodeContext, object>> site = siteCache.GetGetMemberSite(context, name);
-
+            var site = GetSiteCache(context).GetGetMemberSite(context, name);
             return site.Target(site, o, context);
         }
 
         internal bool TryGetBoundAttr(CodeContext context, object o, string name, out object ret) {
-            CallSite<Func<CallSite, object, CodeContext, object>> site =
-                GetTryGetMemberSite(context, name);
+            var site = GetSiteCache(context).GetTryGetMemberSite(context, name);
 
             try {
                 ret = site.Target(site, o, context);
@@ -1532,13 +1514,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         }
 
         private object InvokeGetAttributeMethod(CodeContext context, string name, object getattr) {
-            CallSite<Func<CallSite, CodeContext, object, string, object>> getAttributeSite;
-            if (IsSystemType) {
-                getAttributeSite = context.LanguageContext.GetSiteCacheForSystemType(UnderlyingSystemType).GetGetAttributeSite(context);
-            } else {
-                getAttributeSite = _siteCache.GetGetAttributeSite(context);
-            }
-
+            var getAttributeSite = GetSiteCache(context).GetGetAttributeSite(context);
             return getAttributeSite.Target(getAttributeSite, context, getattr, name);
         }
 
@@ -1613,13 +1589,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         internal bool TrySetMember(CodeContext context, object instance, string name, object value) {
             object setattr;
             if (TryResolveNonObjectSlot(context, instance, "__setattr__", out setattr)) {
-                CallSite<Func<CallSite, CodeContext, object, object, string, object, object>> setAttrSite;
-                if (IsSystemType) {
-                    setAttrSite = context.LanguageContext.GetSiteCacheForSystemType(UnderlyingSystemType).GetSetAttrSite(context);
-                } else {
-                    setAttrSite = _siteCache.GetSetAttrSite(context);
-                }
-
+                var setAttrSite = GetSiteCache(context).GetSetAttrSite(context);
                 setAttrSite.Target(setAttrSite, context, setattr, instance, name, value);
                 return true;
             }
@@ -1753,9 +1723,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
             if (self != null) {
                 object dir;
                 if (TryResolveNonObjectSlot(context, self, "__dir__", out dir)) {
-                    CallSite<Func<CallSite, CodeContext, object, object>> dirSite = IsSystemType
-                        ? context.LanguageContext.GetSiteCacheForSystemType(UnderlyingSystemType).GetDirSite(context)
-                        : _siteCache.GetDirSite(context);
+                    var dirSite = GetSiteCache(context).GetDirSite(context);
 
                     return new PythonList(context, dirSite.Target(dirSite, context, dir));
                 }

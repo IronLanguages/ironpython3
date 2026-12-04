@@ -520,6 +520,15 @@ class NameBindingTest(IronPythonTestCase):
 
         self._test_undefined(test)
 
+    def test_undefined_after_default(self):
+        """defaults and annotations are evaluated in the enclosing scope"""
+        undefined = 1
+        def test(x=undefined, y: undefined = None):
+            x = undefined
+            undefined = 1           # create local binding
+
+        self._test_undefined(test)
+
     def test_explicit_deletion(self):
         """explicit deletion"""
         def test():

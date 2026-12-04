@@ -65,6 +65,21 @@ class StructTest(unittest.TestCase):
         with self.assertRaises(struct.error):
             struct.calcsize(bytes([0xff]))
 
+    def test_format_types(self):
+        class B(bytes): pass
+        class S(str): pass
+        for fmt in (b'>H', B(b'>H'), S('>H')):
+            self.assertEqual(struct.Struct(fmt).format, '>H')
+            self.assertEqual(struct.calcsize(fmt), 2)
+        with self.assertRaises(UnicodeEncodeError):
+            struct.calcsize(S(chr(0x0662)))
+        class C:
+            def __str__(self): return '>H'
+        # avoid a cached format: memoryview(b'>H') == b'>H' hits CPython's cache (fixed by https://github.com/python/cpython/issues/85943)
+        for fmt in (bytearray(b'@7x'), memoryview(b'@7x'), C(), 1):
+            self.assertRaises(TypeError, struct.Struct, fmt)
+            self.assertRaises(TypeError, struct.calcsize, fmt)
+
     def test_pack_into(self):
         # test string format string
         result = array.array('b', [0, 0])

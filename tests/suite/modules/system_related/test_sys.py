@@ -706,4 +706,44 @@ except RecursionError:
         out = subprocess.check_output([sys.executable, '-c', code])
         self.assertEqual(out.strip(), b'True')
 
+    def test_setrecursionlimit_light_throw_target(self):
+        import subprocess
+        code = """import sys
+import time
+from System.Threading import Thread, ThreadStart
+
+def f(n, boom):
+    try:
+        if n == 0:
+            if boom:
+                raise ZeroDivisionError
+            return 0
+        return f(n - 1, boom)
+    except KeyError:
+        return -1
+
+sys.setrecursionlimit(200)
+for _ in range(40):
+    try:
+        f(2, True)
+    except ZeroDivisionError:
+        pass
+time.sleep(3)
+
+out = []
+def run():
+    try:
+        eval("f(1000000, False)")
+        out.append(False)
+    except RecursionError:
+        out.append(True)
+
+t = Thread(ThreadStart(run), 256 * 1024)
+t.Start()
+t.Join()
+print(out[0])
+"""
+        out = subprocess.check_output([sys.executable, '-c', code])
+        self.assertEqual(out.strip(), b'True')
+
 run_test(__name__)

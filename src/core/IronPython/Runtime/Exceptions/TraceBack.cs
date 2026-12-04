@@ -95,6 +95,7 @@ namespace IronPython.Runtime.Exceptions {
             _locals = locals;
             _code = code;
             _context = context;
+            _lineNo = 1;
         }
 
         internal TraceBackFrame(CodeContext/*!*/ context, PythonDictionary globals, object locals, FunctionCode code, TraceBackFrame back) {
@@ -103,6 +104,7 @@ namespace IronPython.Runtime.Exceptions {
             _code = code;
             _context = context;
             _back = back;
+            _lineNo = 1;
         }
 
         internal TraceBackFrame(PythonTracebackListener traceAdapter, FunctionCode code, TraceBackFrame back, PythonDebuggingPayload debugProperties, Func<IDictionary<object, object>> scopeCallback) {
@@ -205,7 +207,7 @@ namespace IronPython.Runtime.Exceptions {
                 if (_traceAdapter != null) {
                     return _lineNo;
                 } else {
-                    return 1;
+                    return GetLineNumber();
                 }
             }
             set {
@@ -214,6 +216,40 @@ namespace IronPython.Runtime.Exceptions {
                 }
 
                 SetLineNumber((int)value);
+            }
+        }
+
+        /// <summary>
+        ///   Gets the current line of a frame that isn't traced.
+        /// </summary>
+        /// <remarks>
+        ///   While the code of the frame runs, compiled code publishes its line through the frame stack entry, which is read only on the
+        ///   thread of the entry. Otherwise, the frame reports the line saved by <see cref="SaveLineNumber"/>, or 1 if no line is known.
+        /// </remarks>
+        private unsafe int GetLineNumber() {
+            List<FunctionStack> stack = PythonOps.GetFunctionStackNoCreate();
+            if (stack != null) {
+                for (int i = stack.Count - 1; i >= 0; i--) {
+                    FunctionStack entry = stack[i];
+                    if (entry.Frame == this) {
+                        if (entry.LineNumberPtr != null) {
+                            return *entry.LineNumberPtr;
+                        }
+                        break;
+                    }
+                }
+            }
+            return _lineNo;
+        }
+
+        /// <summary>
+        ///   Saves the current line that the code of this frame publishes through <paramref name="lineNumberPtr"/>, the
+        ///   <see cref="FunctionStack.LineNumberPtr"/> of its entry, if any, so that the frame still reports it after the entry is removed
+        ///   from the frame stack.
+        /// </summary>
+        internal unsafe void SaveLineNumber(int* lineNumberPtr) {
+            if (lineNumberPtr != null) {
+                _lineNo = *lineNumberPtr;
             }
         }
 

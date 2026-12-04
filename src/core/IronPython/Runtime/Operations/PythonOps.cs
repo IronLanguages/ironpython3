@@ -2513,6 +2513,10 @@ namespace IronPython.Runtime.Operations {
                             stack.Code,
                             lastTraceBackFrame
                         );
+                        // the entry doesn't get this frame, so the frame keeps the current line
+                        unsafe {
+                            tbf.SaveLineNumber(stack.LineNumberPtr);
+                        }
                     }
 
                     lastTraceBackFrame = tbf;
@@ -4543,14 +4547,57 @@ namespace IronPython.Runtime.Operations {
         }
 
         /// <summary>
-        ///   Removes the entry that <see cref="PushFrame"/> pushed for code that can't suspend, after checking it in debug builds.
+        ///   Pushes the frame of compiled code that can't suspend, which publishes its current line through the entry.
         /// </summary>
         /// <remarks>
-        ///   Generated code calls this only in debug builds. In release builds it removes the top entry itself, without checking.
+        ///   <paramref name="lineNo"/> must be a local of the compiled method that pushes the frame, which stays at the same address until
+        ///   the method removes the entry with <see cref="PopFrame(List{FunctionStack})"/>. Interpreted code must not call this method:
+        ///   the interpreter passes a reference to a copy of the variable.
+        /// </remarks>
+        public static unsafe List<FunctionStack> PushFrame(CodeContext/*!*/ context, FunctionCode function, ref int lineNo) {
+            List<FunctionStack> stack = GetFunctionStack();
+            // The variable is on the stack, so it doesn't move and needs no pin.
+            int* lineNumberPtr = (int*)Unsafe.AsPointer(ref lineNo);
+            AssertOnStack(lineNumberPtr);
+            stack.Add(new FunctionStack(context, function, lineNumberPtr));
+            return stack;
+        }
+
+        /// <summary>
+        ///   Asserts that <paramref name="address"/> is on the stack, in the frame of a caller, and not in a heap object that can move.
+        /// </summary>
+        [Conditional("DEBUG"), MethodImpl(MethodImplOptions.NoInlining)]
+        private static unsafe void AssertOnStack(int* address) {
+            // The stack grows down, so the frames of the callers are just above the local of this method.
+            int local = 0;
+            Debug.Assert((byte*)address > (byte*)&local && (byte*)address - (byte*)&local < 0x100000,
+                "the line number of compiled code should be a local of the method that pushes the frame");
+        }
+
+        /// <summary>
+        ///   Removes the entry that <see cref="PushFrame(CodeContext, FunctionCode)"/> pushed for code that can't suspend.
+        /// </summary>
+        /// <remarks>
+        ///   Generated code calls this in release builds. Debug builds call <see cref="PopFrame(CodeContext, FunctionCode, List{FunctionStack})"/>,
+        ///   which checks the entry first.
+        /// </remarks>
+        public static unsafe void PopFrame(List<FunctionStack> stack) {
+            int index = stack.Count - 1;
+            FunctionStack entry = stack[index];
+            // passing the entry by value would make every call zero a stack copy of it
+            entry.Frame?.SaveLineNumber(entry.LineNumberPtr);
+            stack.RemoveAt(index);
+        }
+
+        /// <summary>
+        ///   Removes the entry that <see cref="PushFrame(CodeContext, FunctionCode)"/> pushed for code that can't suspend, after checking it.
+        /// </summary>
+        /// <remarks>
+        ///   Generated code calls this only in debug builds. In release builds it calls <see cref="PopFrame(List{FunctionStack})"/>.
         /// </remarks>
         public static void PopFrame(CodeContext/*!*/ context, FunctionCode function, List<FunctionStack> stack) {
             AssertOwnFrameOnTop(context, function, stack);
-            stack.RemoveAt(stack.Count - 1);
+            PopFrame(stack);
         }
 
         /// <summary>
@@ -4739,6 +4786,15 @@ namespace IronPython.Runtime.Operations {
         public readonly FunctionCode/*!*/ Code;
         public readonly TraceBackFrame? Frame;
 
+        /// <summary>
+        ///   Points to the variable that holds the current line of the code, or is null if the code doesn't publish its line.
+        /// </summary>
+        /// <remarks>
+        ///   Only compiled code that can't suspend publishes its line (see <see cref="PythonOps.PushFrame(CodeContext, FunctionCode, ref int)"/>).
+        ///   The variable is a local of the compiled method, so the pointer is valid only while the entry is on the frame stack of its thread.
+        /// </remarks>
+        internal readonly unsafe int* LineNumberPtr;
+
         internal FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code) {
             Assert.NotNull(context, code);
 
@@ -4747,12 +4803,22 @@ namespace IronPython.Runtime.Operations {
             Frame = null;
         }
 
-        internal FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, TraceBackFrame frame) {
+        internal unsafe FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, int* lineNumberPtr) {
+            Assert.NotNull(context, code);
+
+            Context = context;
+            Code = code;
+            Frame = null;
+            LineNumberPtr = lineNumberPtr;
+        }
+
+        private unsafe FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, TraceBackFrame frame, int* lineNumberPtr) {
             Assert.NotNull(context, code);
 
             Context = context;
             Code = code;
             Frame = frame;
+            LineNumberPtr = lineNumberPtr;
         }
 
         internal FunctionStack(TraceBackFrame frame) {
@@ -4760,5 +4826,10 @@ namespace IronPython.Runtime.Operations {
             Code = frame.f_code;
             Frame = frame;
         }
+
+        /// <summary>
+        ///   Makes a copy of this entry with the given frame object, which keeps publishing the line of the code.
+        /// </summary>
+        internal unsafe FunctionStack WithFrame(TraceBackFrame frame) => new FunctionStack(Context, Code, frame, LineNumberPtr);
     }
 }

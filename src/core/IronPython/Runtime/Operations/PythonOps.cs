@@ -3506,6 +3506,11 @@ namespace IronPython.Runtime.Operations {
             if (PythonFunction.AddRecursionDepth(1) > context.RecursionLimit) {
                 throw PythonOps.RecursionError("maximum recursion depth exceeded");
             }
+            try {
+                RuntimeHelpers.EnsureSufficientExecutionStack();
+            } catch (InsufficientExecutionStackException) {
+                throw PythonOps.RecursionError("maximum recursion depth exceeded");
+            }
         }
 
         public static void FunctionPushFrameCodeContext(CodeContext context) {

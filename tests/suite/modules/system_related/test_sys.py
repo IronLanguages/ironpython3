@@ -746,4 +746,25 @@ print(out[0])
         out = subprocess.check_output([sys.executable, '-c', code])
         self.assertEqual(out.strip(), b'True')
 
+    @unittest.skipUnless(is_cli, 'IronPython specific test')
+    def test_setrecursionlimit_small_stack(self):
+        import subprocess
+        code = """import sys
+from System.Threading import Thread, ThreadStart
+sys.setrecursionlimit(10000000)
+def f(n):
+    return f(n + 1) + 1
+def run():
+    try:
+        f(0)
+        print(False)
+    except RecursionError:
+        print(True)
+t = Thread(ThreadStart(run), 512 * 1024)
+t.Start()
+t.Join()
+"""
+        out = subprocess.check_output([sys.executable, '-c', code])
+        self.assertEqual(out.strip(), b'True')
+
 run_test(__name__)

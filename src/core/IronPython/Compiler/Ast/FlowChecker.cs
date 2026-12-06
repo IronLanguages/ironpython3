@@ -390,7 +390,7 @@ namespace IronPython.Compiler.Ast {
                 return true;
             } else {
                 // analyze the class definition itself (it is visited while analyzing parent scope):
-                Define(node.Name);
+                Define(node.BindingName);
                 foreach (var e in node.Bases) {
                     e.Walk(this);
                 }
@@ -464,7 +464,7 @@ namespace IronPython.Compiler.Ast {
                 return true;
             } else {
                 // analyze the function definition itself (it is visited while analyzing parent scope):
-                Define(node.Name);
+                Define(node.BindingName);
                 foreach (Parameter p in node.Parameters) {
                     p.DefaultValue?.Walk(this);
                     p.Annotation?.Walk(this);

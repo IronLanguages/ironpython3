@@ -213,7 +213,7 @@ namespace IronPython.Compiler.Ast {
 
         // ClassDefinition
         public override bool Walk(ClassDefinition node) {
-            node.PythonVariable = DefineName(node.Name);
+            node.PythonVariable = DefineName(node.BindingName);
 
             // Base references are in the outer context
             foreach (var b in node.Bases) b.Walk(this);
@@ -720,7 +720,7 @@ namespace IronPython.Compiler.Ast {
 
             // Name is defined in the enclosing context
             if (!node.IsLambda) {
-                node.PythonVariable = DefineName(node.Name);
+                node.PythonVariable = DefineName(node.BindingName);
             }
 
             // process the default arg values in the outer context

@@ -689,12 +689,12 @@ namespace IronPython.Runtime.Binding {
             SlotOrFunction rbinder;
             PythonTypeSlot fSlot;
             PythonTypeSlot rSlot;
-            GetOperatorMethods(types, operation, PythonContext.GetPythonContext(binder), out fbinder, out rbinder, out fSlot, out rSlot);
+            GetOperatorMethods(types, operation, PythonContext.GetPythonContext(binder), out fbinder, out rbinder, out fSlot, out rSlot, out bool reverseFirst);
 
-            return MakeBinaryOperatorResult(types, binder, operation, fbinder, rbinder, fSlot, rSlot, errorSuggestion);
+            return MakeBinaryOperatorResult(types, binder, operation, fbinder, rbinder, fSlot, rSlot, reverseFirst, errorSuggestion);
         }
 
-        private static void GetOperatorMethods(DynamicMetaObject/*!*/[]/*!*/ types, PythonOperationKind oper, PythonContext state, out SlotOrFunction fbinder, out SlotOrFunction rbinder, out PythonTypeSlot fSlot, out PythonTypeSlot rSlot) {
+        private static void GetOperatorMethods(DynamicMetaObject/*!*/[]/*!*/ types, PythonOperationKind oper, PythonContext state, out SlotOrFunction fbinder, out SlotOrFunction rbinder, out PythonTypeSlot fSlot, out PythonTypeSlot rSlot, out bool reverseFirst) {
             oper &= ~PythonOperationKind.InPlace;
 
             string op, rop;
@@ -759,17 +759,29 @@ namespace IronPython.Runtime.Binding {
                 }
             }
 
-            // TODO: this is incorrect - if the rslot returns NotImplemented then fslot is never called and a TypeError will be raised (https://github.com/IronLanguages/ironpython3/issues/1479)
-            if (fParent != null && (rbinder.Success || rSlot != null) && rParent != fParent && rParent.IsSubclassOf(fParent)) {
-                // Python says if x + subx and subx defines __r*__ we should call r*.
-                fbinder = SlotOrFunction.Empty;
-                fSlot = null;
-            }
+            // The reverse operator is tried before the forward one:
+            //  - Python says if x + subx and subx defines __r*__ we should call r*.
+            //  - if the left operand is a sequence and the right operand defines __radd__, we should call __radd__.
+            // The forward operator is still used if the reverse one returns NotImplemented.
+            reverseFirst = fParent != null && (rbinder.Success || rSlot != null) && rParent != fParent &&
+                (rParent.IsSubclassOf(fParent) || (oper == PythonOperationKind.Add && isSequence));
 
-            // TODO: this is incorrect - if the rslot returns NotImplemented then fslot is never called and a TypeError will be raised (https://github.com/IronLanguages/ironpython3/issues/560)
-            if (oper == PythonOperationKind.Add && fParent != null && (rbinder.Success || rSlot != null) && rParent != fParent && isSequence) {
-                // if the left operand is a sequence and the right operand defines __radd__, we should call __radd__.
-                fbinder = SlotOrFunction.Empty;
+            if (rSlot != null && types[0].GetLimitType() == typeof(int) && typeof(Extensible<BigInteger>).IsAssignableFrom(types[1].GetLimitType())) {
+                // The operators of Int32 do not accept subclasses of int, which are normally handled by the
+                // reverse operator that the subclass inherits. If the subclass overrides it, call the override
+                // first and fall back to the forward operator applied to both values as BigInteger.
+                reverseFirst = true;
+                DynamicMetaObject[] values = {
+                    new DynamicMetaObject(
+                        AstUtils.Convert(AstUtils.Convert(types[0].Expression, typeof(int)), typeof(BigInteger)),
+                        BindingRestrictions.Empty
+                    ),
+                    new DynamicMetaObject(
+                        Ast.Property(AstUtils.Convert(types[1].Expression, typeof(Extensible<BigInteger>)), nameof(Extensible<BigInteger>.Value)),
+                        BindingRestrictions.Empty
+                    ),
+                };
+                SlotOrFunction.TryGetBinder(state, values, op, null, out fbinder, out _);
                 fSlot = null;
             }
         }
@@ -790,7 +802,7 @@ namespace IronPython.Runtime.Binding {
             return false;
         }
 
-        private static DynamicMetaObject/*!*/ MakeBinaryOperatorResult(DynamicMetaObject/*!*/[]/*!*/ types, DynamicMetaObjectBinder/*!*/ operation, PythonOperationKind op, SlotOrFunction/*!*/ fCand, SlotOrFunction/*!*/ rCand, PythonTypeSlot fSlot, PythonTypeSlot rSlot, DynamicMetaObject errorSuggestion) {
+        private static DynamicMetaObject/*!*/ MakeBinaryOperatorResult(DynamicMetaObject/*!*/[]/*!*/ types, DynamicMetaObjectBinder/*!*/ operation, PythonOperationKind op, SlotOrFunction/*!*/ fCand, SlotOrFunction/*!*/ rCand, PythonTypeSlot fSlot, PythonTypeSlot rSlot, bool reverseFirst, DynamicMetaObject errorSuggestion) {
             Assert.NotNull(operation, fCand, rCand);
 
             SlotOrFunction fTarget, rTarget;
@@ -809,14 +821,25 @@ namespace IronPython.Runtime.Binding {
                 }
             }
 
-            if (!SlotOrFunction.GetCombinedTargets(fCand, rCand, out fTarget, out rTarget) &&
+            bool hasTargets = SlotOrFunction.GetCombinedTargets(fCand, rCand, out fTarget, out rTarget);
+            if (reverseFirst && fCand.Success) {
+                // the forward operator is only a fallback, so keep it even if it requires more conversions
+                fTarget = fCand;
+            }
+
+            if (!hasTargets &&
                 fSlot == null &&
                 rSlot == null &&
                 bodyBuilder.NoConditions) {
                 return MakeRuleForNoMatch(operation, op, errorSuggestion, types);
             }
 
-            if (MakeOneTarget(PythonContext.GetPythonContext(operation), fTarget, fSlot, bodyBuilder, false, types)) {
+            if (reverseFirst) {
+                if (MakeOneTarget(state, rTarget, rSlot, bodyBuilder, true, types) &&
+                    MakeOneTarget(state, fTarget, fSlot, bodyBuilder, false, types)) {
+                    bodyBuilder.FinishCondition(MakeBinaryThrow(operation, op, types).Expression, typeof(object));
+                }
+            } else if (MakeOneTarget(PythonContext.GetPythonContext(operation), fTarget, fSlot, bodyBuilder, false, types)) {
                 if (rSlot != null) {
                     MakeSlotCall(PythonContext.GetPythonContext(operation), types, bodyBuilder, rSlot, true);
                     bodyBuilder.FinishCondition(MakeBinaryThrow(operation, op, types).Expression, typeof(object));

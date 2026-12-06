@@ -20,6 +20,7 @@ namespace IronPython.Compiler.Ast {
 
         public SetExpression(params Expression[] items) {
             ContractUtils.RequiresNotNull(items, nameof(items));
+            ContractUtils.RequiresNotNullItems(items, nameof(items));
 
             _items = items;
         }

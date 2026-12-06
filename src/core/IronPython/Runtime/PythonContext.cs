@@ -1881,9 +1881,9 @@ namespace IronPython.Runtime {
         }
 
         private void SetVersionVariables(PythonDictionary dict) {
-            dict["implementation"] = new SimpleNamespace(new Dictionary<string, object>() { { "cache_tag", $"ironpython-{VersionInfo.Instance.major}{VersionInfo.Instance.minor}" }, { "name", "ironpython" }, { "version", VersionInfo.Instance }, { "hexversion", VersionInfo.Instance.GetHexVersion() } });
-            dict["version_info"] = VersionInfo.Instance;
-            dict["hexversion"] = VersionInfo.Instance.GetHexVersion();
+            dict["implementation"] = new SimpleNamespace(new Dictionary<string, object>() { { "cache_tag", $"ironpython-{SysModule.VersionInfo.Instance.major}{SysModule.VersionInfo.Instance.minor}" }, { "name", "ironpython" }, { "version", SysModule.VersionInfo.Instance }, { "hexversion", SysModule.VersionInfo.Instance.GetHexVersion() } });
+            dict["version_info"] = SysModule.VersionInfo.Instance;
+            dict["hexversion"] = SysModule.VersionInfo.Instance.GetHexVersion();
             dict["version"] = _initialVersionString ?? GetVersionString();
         }
 
@@ -1903,7 +1903,7 @@ namespace IronPython.Runtime {
             string configuration = Runtime.ClrModule.IsDebug ? " DEBUG" : string.Empty;
             string bitness = (IntPtr.Size * 8).ToString();
 
-            return $"{VersionInfo.Instance.GetVersionString()}{configuration} ({Runtime.ClrModule.FileVersion})\n" +
+            return $"{SysModule.VersionInfo.Instance.GetVersionString()}{configuration} ({Runtime.ClrModule.FileVersion})\n" +
                 $"[{Runtime.ClrModule.TargetFramework} on {Runtime.ClrModule.FrameworkDescription} ({bitness}-bit)]";
         }
 

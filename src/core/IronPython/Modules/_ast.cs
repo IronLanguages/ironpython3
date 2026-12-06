@@ -1000,6 +1000,11 @@ namespace IronPython.Modules {
             }
 
             internal override AstExpression Revert() {
+                if (values.Count < 2) throw PythonOps.ValueError($"{nameof(BoolOp)} with less than 2 values");
+                foreach (var val in values) {
+                    if (val is null) throw PythonOps.ValueError("None disallowed in expression list");
+                }
+
                 if (op == And.Instance || op is And) {
                     AndExpression ae = new AndExpression(
                         expr.Revert(values[0]),
@@ -2564,8 +2569,9 @@ namespace IronPython.Modules {
             internal override AstExpression Revert() {
                 AstExpression[] e = new AstExpression[elts.Count];
                 int i = 0;
-                foreach (expr el in elts)
-                    e[i++] = expr.Revert(el);
+                foreach (expr el in elts) {
+                    e[i++] = expr.Revert(el) ?? throw PythonOps.ValueError("None disallowed in expression list");
+                }
                 return new SetExpression(e);
             }
 

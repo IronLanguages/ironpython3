@@ -40,13 +40,11 @@ def load_tests(loader, standard_tests, pattern):
         )]
         if sys.version_info >= (3, 6):
             failing_tests += [doctests['test.test_pdb.' + name] for name in (
-                # the second set_trace stops on the line after it (in CI, an order-dependent "Value cannot be null. Parameter name: del")
-                'test_pdb_issue_20766',
-                # asyncio.new_event_loop() fails: socket.fileno() returns Int64, which selectors rejects
-                'test_pdb_next_command_for_asyncgen',
-                'test_pdb_next_command_for_coroutine',
-                'test_pdb_return_command_for_coroutine',
-                'test_pdb_until_command_for_coroutine',
+                'test_pdb_issue_20766', # second set_trace stops on the wrong line
+                'test_pdb_next_command_for_asyncgen', # no async generators
+                'test_pdb_next_command_for_coroutine', # can't await asyncio.sleep
+                'test_pdb_return_command_for_coroutine', # can't await asyncio.sleep
+                'test_pdb_until_command_for_coroutine', # can't await asyncio.sleep
             )]
 
         if is_posix:

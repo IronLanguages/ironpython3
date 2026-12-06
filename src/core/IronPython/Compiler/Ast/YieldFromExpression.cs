@@ -15,12 +15,12 @@ namespace IronPython.Compiler.Ast {
     using Ast = MSAst.Expression;
 
     public class YieldFromExpression : Expression {
-        private readonly Statement statement;
-        private readonly NameExpression result;
+        private readonly Statement _statement;
+        private readonly NameExpression _result;
 
         public YieldFromExpression(Expression expression) {
-            statement = GenYieldFromStatement(expression);
-            result = new NameExpression("__yieldfromprefix_r");
+            _statement = GenYieldFromStatement(expression);
+            _result = new NameExpression("__yieldfromprefix_r");
 
             Expression = expression;
         }
@@ -83,16 +83,16 @@ else:
         public override MSAst.Expression Reduce() {
             return Ast.Block(
                 typeof(object),
-                statement,
-                AstUtils.Convert(result, typeof(object))
+                _statement,
+                AstUtils.Convert(_result, typeof(object))
             ).Reduce();
         }
 
         public override void Walk(PythonWalker walker) {
             if (walker.Walk(this)) {
                 // Expression is already walked as part of statement so skip it
-                statement.Walk(walker);
-                result.Walk(walker);
+                _statement.Walk(walker);
+                _result.Walk(walker);
             }
             walker.PostWalk(this);
         }

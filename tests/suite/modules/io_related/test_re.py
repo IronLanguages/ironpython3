@@ -876,6 +876,22 @@ class ReTest(IronPythonTestCase):
         self.assertEqual(re.match(r'(?i)[\--/]{2}', './').group(), './')
         self.assertEqual(re.findall(r'x[\--/]y|[\--/]z', 'x.y-z'), ['x.y', '-z'])
 
+    def test_bracket_in_character_class(self):
+        # '[' is a literal inside a character class, also after '-' (.NET reads '-[' as a class subtraction)
+        self.assertEqual(re.findall(r'[+-[]', '*+Z[]'), ['+', 'Z', '['])
+        self.assertEqual(re.findall(r'[-[]', 'a-[b'), ['-', '['])
+        self.assertEqual(re.findall(r'[a-z-[]', '-[A'), ['-', '['])
+        self.assertEqual(re.findall(r'[^+-[]', '*+Z[]'), ['*', ']'])
+        self.assertEqual(re.findall(r'[a\-[b]]', 'a-[b]'), ['b]'])
+        self.assertEqual(re.findall(r'[]+-[]', ']+Z[ '), [']', '+', 'Z', '['])
+        self.assertEqual(re.findall(r'[[a]', '[a]'), ['[', 'a'])
+        self.assertEqual(re.findall(r'\[a-[b]', '[a-[b'), []) # an escaped [ does not start a class
+        self.assertEqual(re.findall(r'(?#[)[+-[]', 'Z)'), ['Z']) # nor does one in a comment
+        self.assertEqual(re.findall(r'(?x) [-[] # [', 'a-[ '), ['-', '['])
+        self.assertTrue(re.match(r'[+-[]', 'Z', re.ASCII))
+        self.assertTrue(re.match(br'[+-[]', b'Z'))
+        self.assertRaises(re.error, re.compile, r'[x-[]') # reversed range
+
     def test_mixed_named_and_unnamed_groups(self):
         example1=r"(?P<one>Blah)"
         example2=r"(?P<one>(Blah))"

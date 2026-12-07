@@ -737,7 +737,7 @@ namespace IronPython.Compiler.Ast {
                     body = AddAsyncFrame(LocalContext, asyncFrame, codeObject, body);
 #endif
                 } else {
-                    body = AddFrame(LocalContext, codeObject, body);
+                    body = AddFrame(LocalContext, codeObject, body, publishLineNumber: Body.CanThrow);
                     locals.Add(FunctionStackVariable);
                 }
             }

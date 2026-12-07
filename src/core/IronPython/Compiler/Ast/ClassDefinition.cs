@@ -316,7 +316,7 @@ namespace IronPython.Compiler.Ast {
             if (Body.CanThrow && GlobalParent.PyContext.PythonOptions.Frames) {
                 // FuncCodeExpr is set by Reduce() before class body lambda is generated.
                 Assert.NotNull(FuncCodeExpr);
-                bodyStmt = AddFrame(LocalContext, FuncCodeExpr!, bodyStmt);
+                bodyStmt = AddFrame(LocalContext, FuncCodeExpr!, bodyStmt, publishLineNumber: Body.CanThrow);
                 locals.Add(FunctionStackVariable);
             }
 

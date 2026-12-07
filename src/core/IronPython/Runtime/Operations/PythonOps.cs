@@ -2518,9 +2518,7 @@ namespace IronPython.Runtime.Operations {
                             lastTraceBackFrame
                         );
                         // the entry doesn't get this frame, so the frame keeps the current line
-                        unsafe {
-                            tbf.SaveLineNumber(stack.LineNumberPtr);
-                        }
+                        tbf.SaveLineNumber(stack.LineNumberPtr);
                     }
 
                     lastTraceBackFrame = tbf;
@@ -4531,10 +4529,10 @@ namespace IronPython.Runtime.Operations {
         ///   the method removes the entry with <see cref="PopFrame(List{FunctionStack})"/>. Interpreted code must not call this method:
         ///   the interpreter passes a reference to a copy of the variable.
         /// </remarks>
-        public static unsafe List<FunctionStack> PushFrame(CodeContext/*!*/ context, FunctionCode function, ref int lineNo) {
+        public static List<FunctionStack> PushFrame(CodeContext/*!*/ context, FunctionCode function, ref int lineNo) {
             List<FunctionStack> stack = GetFunctionStack();
-            // The variable is on the stack, so it doesn't move and needs no pin.
-            int* lineNumberPtr = (int*)Unsafe.AsPointer(ref lineNo);
+            // The variable is on the stack, so it doesn't move and needs no pin. Its offset from null is its address.
+            nint lineNumberPtr = Unsafe.ByteOffset(ref Unsafe.NullRef<int>(), ref lineNo);
             AssertOnStack(lineNumberPtr);
             stack.Add(new FunctionStack(context, function, lineNumberPtr));
             return stack;
@@ -4544,10 +4542,11 @@ namespace IronPython.Runtime.Operations {
         ///   Asserts that <paramref name="address"/> is on the stack, in the frame of a caller, and not in a heap object that can move.
         /// </summary>
         [Conditional("DEBUG"), MethodImpl(MethodImplOptions.NoInlining)]
-        private static unsafe void AssertOnStack(int* address) {
+        private static unsafe void AssertOnStack(nint address) {
             // The stack grows down, so the frames of the callers are just above the local of this method.
             int local = 0;
-            Debug.Assert((byte*)address > (byte*)&local && (byte*)address - (byte*)&local < 0x100000,
+            nint here = (nint)(&local);
+            Debug.Assert(address > here && address - here < 0x100000,
                 "the line number of compiled code should be a local of the method that pushes the frame");
         }
 
@@ -4558,7 +4557,7 @@ namespace IronPython.Runtime.Operations {
         ///   Generated code calls this in release builds. Debug builds call <see cref="PopFrame(CodeContext, FunctionCode, List{FunctionStack})"/>,
         ///   which checks the entry first.
         /// </remarks>
-        public static unsafe void PopFrame(List<FunctionStack> stack) {
+        public static void PopFrame(List<FunctionStack> stack) {
             int index = stack.Count - 1;
             FunctionStack entry = stack[index];
             // passing the entry by value would make every call zero a stack copy of it
@@ -4764,13 +4763,14 @@ namespace IronPython.Runtime.Operations {
         public readonly TraceBackFrame? Frame;
 
         /// <summary>
-        ///   Points to the variable that holds the current line of the code, or is null if the code doesn't publish its line.
+        ///   The address of the variable that holds the current line of the code, or 0 if the code doesn't publish its line.
         /// </summary>
         /// <remarks>
         ///   Only compiled code that can't suspend publishes its line (see <see cref="PythonOps.PushFrame(CodeContext, FunctionCode, ref int)"/>).
-        ///   The variable is a local of the compiled method, so the pointer is valid only while the entry is on the frame stack of its thread.
+        ///   The variable is a local of the compiled method, so the address is valid only while the entry is on the frame stack of its thread.
+        ///   The address is an integer rather than a pointer, so that only the code that reads the line needs unsafe code.
         /// </remarks>
-        internal readonly unsafe int* LineNumberPtr;
+        internal readonly nint LineNumberPtr;
 
         internal FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code) {
             Assert.NotNull(context, code);
@@ -4780,7 +4780,7 @@ namespace IronPython.Runtime.Operations {
             Frame = null;
         }
 
-        internal unsafe FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, int* lineNumberPtr) {
+        internal FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, nint lineNumberPtr) {
             Assert.NotNull(context, code);
 
             Context = context;
@@ -4789,7 +4789,7 @@ namespace IronPython.Runtime.Operations {
             LineNumberPtr = lineNumberPtr;
         }
 
-        private unsafe FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, TraceBackFrame frame, int* lineNumberPtr) {
+        private FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, TraceBackFrame frame, nint lineNumberPtr) {
             Assert.NotNull(context, code);
 
             Context = context;
@@ -4807,6 +4807,6 @@ namespace IronPython.Runtime.Operations {
         /// <summary>
         ///   Makes a copy of this entry with the given frame object, which keeps publishing the line of the code.
         /// </summary>
-        internal unsafe FunctionStack WithFrame(TraceBackFrame frame) => new FunctionStack(Context, Code, frame, LineNumberPtr);
+        internal FunctionStack WithFrame(TraceBackFrame frame) => new FunctionStack(Context, Code, frame, LineNumberPtr);
     }
 }

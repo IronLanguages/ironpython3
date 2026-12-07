@@ -72,7 +72,7 @@ namespace IronPython.Runtime {
             _code = code;
             _doc = code._initialDoc;
             _name = name ?? code.PythonCode.Name;
-            _qualname = _name;
+            _qualname = code.PythonCode.QualifiedName;
             _annotations = new PythonDictionary();
 
             Closure = null;

@@ -103,6 +103,8 @@ namespace IronPython.Compiler.Ast {
         internal virtual string QualifiedName => _qualifiedName ??= GetQualifiedName();
 
         private string GetQualifiedName() {
+            if (IsGlobal) return Name; // the code of a module has no enclosing scope
+
             string name = this is FunctionDefinition { IsLambda: true } ? "<lambda>" : Name;
 
             // a name declared global in the enclosing scope is not qualified
@@ -115,8 +117,9 @@ namespace IronPython.Compiler.Ast {
 
             ScopeStatement parent = Parent;
             return parent switch {
-                ClassDefinition => parent.QualifiedName + "." + name,
-                FunctionDefinition or ComprehensionScope => parent.QualifiedName + ".<locals>." + name,
+                // like in CPython, there is no <locals> for the scopes of comprehensions and generator expressions
+                FunctionDefinition { IsGeneratorExpression: false } => parent.QualifiedName + ".<locals>." + name,
+                FunctionDefinition or ClassDefinition or ComprehensionScope => parent.QualifiedName + "." + name,
                 _ => name,
             };
         }

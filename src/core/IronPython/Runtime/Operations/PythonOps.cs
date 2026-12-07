@@ -3459,6 +3459,11 @@ namespace IronPython.Runtime.Operations {
             return new FunctionCode(context.LanguageContext, code, scope, documentation, localCount);
         }
 
+        public static FunctionCode SetQualifiedName(FunctionCode/*!*/ code, string/*!*/ qualifiedName) {
+            ((Compiler.Ast.SerializedScopeStatement)code.PythonCode).SetQualifiedName(qualifiedName);
+            return code;
+        }
+
         [NoSideEffects]
         public static object MakeFunction(CodeContext/*!*/ context, FunctionCode funcInfo, object modName, object[] defaults, PythonDictionary kwdefaults, PythonDictionary annotations) {
             return new PythonFunction(context, funcInfo, modName, defaults, kwdefaults, annotations, null);

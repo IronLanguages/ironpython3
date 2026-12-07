@@ -303,7 +303,7 @@ namespace IronPython.Compiler.Ast {
             MSAst.Expression modStmt = SetLocalName("__module__", AstUtils.Convert(GetVariableExpression(ModuleNameVariable!), typeof(object)));
 
             // __qualname__ = "..."
-            MSAst.Expression qualnameStmt = SetLocalName("__qualname__", Ast.Constant(QualifiedName, typeof(object)));
+            MSAst.Expression qualnameStmt = SetLocalName("__qualname__", Ast.Constant(QualifiedName, typeof(string)));
 
             // __doc__ = """..."""
             MSAst.Expression? docStmt = null;

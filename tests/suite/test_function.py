@@ -105,7 +105,10 @@ class FunctionTest(IronPythonTestCase):
         self.assertEqual(Class.cls.__qualname__, prefix + '.cls')
         self.assertEqual(Class.prop.fget.__qualname__, prefix + '.prop')
         self.assertEqual(Class.lam.__qualname__, prefix + '.<lambda>')
-        self.assertEqual(Class.comprehension[0].__qualname__, prefix + '.<listcomp>.<locals>.<lambda>')
+        # there is no <locals> below a comprehension, which CPython 3.12 inlines
+        listcomp = '' if not is_cli and sys.version_info >= (3, 12) else '.<listcomp>'
+        self.assertEqual(Class.comprehension[0].__qualname__, prefix + listcomp + '.<lambda>')
+        self.assertEqual(next(lambda: 0 for _ in range(1)).__qualname__, 'FunctionTest.test_qualname.<locals>.<genexpr>.<lambda>')
         self.assertEqual(Class.Inner.__qualname__, prefix + '.Inner')
         self.assertEqual(Class.Inner.method.__qualname__, prefix + '.Inner.method')
         self.assertEqual(Class.Inner.Deeper.__qualname__, prefix + '.Inner.Deeper')
@@ -139,6 +142,16 @@ class FunctionTest(IronPythonTestCase):
         self.assertEqual(type('Dynamic', (), {}).__qualname__, 'Dynamic')
         with self.assertRaises(TypeError):
             type('Dynamic', (), {'__qualname__': 3})
+        class MyStr(str): pass
+        self.assertEqual(type('Dynamic', (), {'__qualname__': MyStr('a.Dynamic')}).__qualname__, 'a.Dynamic')
+
+        # the qualified name of the code
+        if is_cli or sys.version_info >= (3, 11):
+            self.assertEqual(function.__code__.co_qualname, 'FunctionTest.test_qualname.<locals>.function')
+            self.assertEqual(compile('', '', 'exec').co_qualname, '<module>')
+            other = type(function)(function.__code__, globals(), 'other')
+            self.assertEqual(other.__name__, 'other')
+            self.assertEqual(other.__qualname__, 'FunctionTest.test_qualname.<locals>.function')
         class Explicit:
             __qualname__ = 'explicit.name'
         self.assertEqual(Explicit.__qualname__, 'explicit.name')

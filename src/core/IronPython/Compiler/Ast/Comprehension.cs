@@ -238,6 +238,13 @@ namespace IronPython.Compiler.Ast {
 
         internal Comprehension Comprehension => _comprehension;
 
+        public override string Name => _comprehension switch {
+            ListComprehension => "<listcomp>",
+            SetComprehension => "<setcomp>",
+            DictionaryComprehension => "<dictcomp>",
+            _ => base.Name,
+        };
+
         internal override bool ExposesLocalVariable(PythonVariable variable) {
             if (NeedsLocalsDictionary) {
                 return true;

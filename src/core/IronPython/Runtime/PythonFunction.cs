@@ -95,7 +95,7 @@ namespace IronPython.Runtime {
             _code = funcInfo;
             _doc = funcInfo._initialDoc;
             _name = funcInfo.co_name;
-            _qualname = _name;
+            _qualname = funcInfo.PythonCode.QualifiedName;
             _annotations = annotations ?? new PythonDictionary();
 
             Debug.Assert(_defaults.Length <= _code.co_argcount);

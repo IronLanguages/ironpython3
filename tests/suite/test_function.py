@@ -69,6 +69,77 @@ class FunctionTest(IronPythonTestCase):
         self.assertEqual(foo.__code__.co_filename.lower().endswith('test_function.py'), True)
         self.assertEqual(foo.__code__.co_firstlineno, 67)  # if you added lines to the top of this file you need to update this number.
 
+    def test_qualname(self):
+        # PEP 3155
+        def function(): pass
+        self.assertEqual(function.__qualname__, 'FunctionTest.test_qualname.<locals>.function')
+        self.assertEqual(function.__name__, 'function')
+
+        class Class:
+            def method(self): pass
+            @staticmethod
+            def static(): pass
+            @classmethod
+            def cls(cls): pass
+            @property
+            def prop(self): pass
+            lam = lambda self: 0
+            comprehension = [lambda: 0 for _ in range(1)]
+            class Inner:
+                def method(self): pass
+                class Deeper: pass
+
+            def local(self):
+                def inner():
+                    def innermost(): pass
+                    return innermost
+                class Local:
+                    def method(self): pass
+                return inner, Local
+
+        prefix = 'FunctionTest.test_qualname.<locals>.Class'
+        self.assertEqual(Class.__qualname__, prefix)
+        self.assertEqual(Class.__name__, 'Class')
+        self.assertEqual(Class.method.__qualname__, prefix + '.method')
+        self.assertEqual(Class.static.__qualname__, prefix + '.static')
+        self.assertEqual(Class.cls.__qualname__, prefix + '.cls')
+        self.assertEqual(Class.prop.fget.__qualname__, prefix + '.prop')
+        self.assertEqual(Class.lam.__qualname__, prefix + '.<lambda>')
+        self.assertEqual(Class.comprehension[0].__qualname__, prefix + '.<listcomp>.<locals>.<lambda>')
+        self.assertEqual(Class.Inner.__qualname__, prefix + '.Inner')
+        self.assertEqual(Class.Inner.method.__qualname__, prefix + '.Inner.method')
+        self.assertEqual(Class.Inner.Deeper.__qualname__, prefix + '.Inner.Deeper')
+        inner, Local = Class().local()
+        self.assertEqual(inner.__qualname__, prefix + '.local.<locals>.inner')
+        self.assertEqual(inner().__qualname__, prefix + '.local.<locals>.inner.<locals>.innermost')
+        self.assertEqual(Local.__qualname__, prefix + '.local.<locals>.Local')
+        self.assertEqual(Local.method.__qualname__, prefix + '.local.<locals>.Local.method')
+
+        # private names are not mangled
+        class _Private:
+            def __method(self): pass
+        self.assertEqual(_Private._Private__method.__qualname__, 'FunctionTest.test_qualname.<locals>._Private.__method')
+        self.assertEqual(_Private._Private__method.__name__, '__method')
+
+        # __qualname__ is not an attribute of the class
+        self.assertNotIn('__qualname__', Class.__dict__)
+        self.assertNotIn('__qualname__', vars(Class.Inner))
+
+        # it can be given explicitly
+        self.assertEqual(type('Dynamic', (), {'__qualname__': 'a.b.Dynamic'}).__qualname__, 'a.b.Dynamic')
+        self.assertEqual(type('Dynamic', (), {}).__qualname__, 'Dynamic')
+        with self.assertRaises(TypeError):
+            type('Dynamic', (), {'__qualname__': 3})
+        class Explicit:
+            __qualname__ = 'explicit.name'
+        self.assertEqual(Explicit.__qualname__, 'explicit.name')
+        self.assertEqual(Explicit.__name__, 'Explicit')
+
+        # a function with the name given to the constructor
+        function.__qualname__ = 'renamed'
+        self.assertEqual(function.__qualname__, 'renamed')
+        self.assertEqual(function.__name__, 'function')
+
     def test_inherit_function(self):
         def foo(): pass
 

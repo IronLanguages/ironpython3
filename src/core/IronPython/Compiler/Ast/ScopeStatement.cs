@@ -94,6 +94,24 @@ namespace IronPython.Compiler.Ast {
 
         public virtual string Name => "<unknown scope>";
 
+        private string? _qualifiedName;
+
+        /// <summary>
+        /// The qualified name of the scope as defined by PEP 3155, e.g. <c>Class.method</c>
+        /// or <c>function.&lt;locals&gt;.inner</c>.
+        /// </summary>
+        internal virtual string QualifiedName => _qualifiedName ??= GetQualifiedName();
+
+        private string GetQualifiedName() {
+            string name = this is FunctionDefinition { IsLambda: true } ? "<lambda>" : Name;
+            ScopeStatement parent = Parent;
+            return parent switch {
+                ClassDefinition => parent.QualifiedName + "." + name,
+                FunctionDefinition or ComprehensionScope => parent.QualifiedName + ".<locals>." + name,
+                _ => name,
+            };
+        }
+
         internal virtual string Filename => GlobalParent.SourceUnit.Path ?? "<string>";
 
         /// <summary>

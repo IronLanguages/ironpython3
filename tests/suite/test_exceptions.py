@@ -1121,4 +1121,38 @@ finally:
                 self.assertIs(e.__context__, b)
                 self.assertIsNone(b.__context__)
 
+    @skipUnlessIronPython()
+    def test_deep_exception_unwinds_compiled_frames_on_small_stack(self):
+        import subprocess
+        code = """import sys
+from System.Threading import Thread, ThreadStart
+
+DEPTH = 300
+
+def f(n, raised):
+    if n == 0:
+        raise raised
+    return f(n - 1, raised)
+
+out = []
+def run():
+    raised = ValueError("boom")
+    try:
+        f(DEPTH, raised)
+    except ValueError as e:
+        frames = 0
+        tb = e.__traceback__
+        while tb is not None:
+            frames += 1
+            tb = tb.tb_next
+        out.append(e is raised and frames == DEPTH + 2)
+
+t = Thread(ThreadStart(run), 512 * 1024)
+t.Start()
+t.Join()
+print(out[0] if out else False)
+"""
+        out = subprocess.check_output([sys.executable, '-X', 'NoAdaptiveCompilation', '-c', code])
+        self.assertEqual(out.strip(), b'True')
+
 run_test(__name__)

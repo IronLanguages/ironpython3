@@ -104,6 +104,15 @@ namespace IronPython.Compiler.Ast {
 
         private string GetQualifiedName() {
             string name = this is FunctionDefinition { IsLambda: true } ? "<lambda>" : Name;
+
+            // a name declared global in the enclosing scope is not qualified
+            PythonVariable? variable = this switch {
+                FunctionDefinition function => function.PythonVariable,
+                ClassDefinition @class => @class.PythonVariable,
+                _ => null,
+            };
+            if (variable?.Kind == VariableKind.Global) return name;
+
             ScopeStatement parent = Parent;
             return parent switch {
                 ClassDefinition => parent.QualifiedName + "." + name,

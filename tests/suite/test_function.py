@@ -115,6 +115,15 @@ class FunctionTest(IronPythonTestCase):
         self.assertEqual(Local.__qualname__, prefix + '.local.<locals>.Local')
         self.assertEqual(Local.method.__qualname__, prefix + '.local.<locals>.Local.method')
 
+        # a name that is declared global is not qualified
+        global GlobalFunction, GlobalClass
+        def GlobalFunction(): pass
+        class GlobalClass:
+            def method(self): pass
+        self.assertEqual(GlobalFunction.__qualname__, 'GlobalFunction')
+        self.assertEqual(GlobalClass.__qualname__, 'GlobalClass')
+        self.assertEqual(GlobalClass.method.__qualname__, 'GlobalClass.method')
+
         # private names are not mangled
         class _Private:
             def __method(self): pass

@@ -76,8 +76,11 @@ namespace IronPython.Compiler.Ast {
         public static readonly MethodInfo ForLoopDispose = GetMethod((Action<KeyValuePair<IEnumerator, IDisposable>>)PythonOps.ForLoopDispose);
         public static readonly MethodInfo GetClosureTupleFromContext = GetMethod((Func<CodeContext, MutableTuple>)PythonOps.GetClosureTupleFromContext);
         public static readonly MethodInfo PushFrame = GetMethod((Func<CodeContext, FunctionCode, List<FunctionStack>>)PythonOps.PushFrame);
+        public static readonly MethodInfo PushFrameWithLineNumber = GetMethod((PushFrameWithLineNumberDelegate)PythonOps.PushFrame);
 #if DEBUG
         public static readonly MethodInfo PopFrame = GetMethod((Action<CodeContext, FunctionCode, List<FunctionStack>>)PythonOps.PopFrame);
+#else
+        public static readonly MethodInfo PopFrame = GetMethod((Action<List<FunctionStack>>)PythonOps.PopFrame);
 #endif
         public static readonly MethodInfo PushGeneratorFrame = GetMethod((Action<CodeContext, PythonGenerator, FunctionCode>)PythonOps.PushGeneratorFrame);
         public static readonly MethodInfo FormatString = GetMethod((Func<CodeContext, string, object, string>)PythonOps.FormatString);
@@ -108,5 +111,8 @@ namespace IronPython.Compiler.Ast {
         private static MethodInfo GetMethod(Delegate x) {
             return x.Method;
         }
+
+        // Func can't express a by-ref parameter
+        private delegate List<FunctionStack> PushFrameWithLineNumberDelegate(CodeContext context, FunctionCode function, ref int lineNo);
     }
 }

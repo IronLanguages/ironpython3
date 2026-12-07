@@ -396,7 +396,8 @@ namespace IronPython.Compiler.Ast {
                             end.Column
                         ),
                         AstUtils.Convert(simpleBody, typeof(object))
-                    )
+                    ),
+                    publishLineNumber: false // there is no line number variable
                 );
             }
 
@@ -422,7 +423,7 @@ namespace IronPython.Compiler.Ast {
 
             MSAst.Expression body = Ast.Block(block.ToReadOnlyCollection());
 
-            body = AddModuleFrame(body);
+            body = AddModuleFrame(body, publishLineNumber: Body.CanThrow);
 
             body = WrapScopeStatements(body, Body.CanThrow);   // new ComboActionRewriter().VisitNode(Transform(ag))
 
@@ -445,12 +446,13 @@ namespace IronPython.Compiler.Ast {
         /// <summary>
         ///   Adds the frame of module, exec or eval code, which the code pushes and pops itself, as functions and class bodies do.
         /// </summary>
-        private MSAst.Expression AddModuleFrame(MSAst.Expression body) {
+        /// <param name="publishLineNumber">Whether the code has a line number variable to publish (see <see cref="Node.AddFrame"/>).</param>
+        private MSAst.Expression AddModuleFrame(MSAst.Expression body, bool publishLineNumber) {
             if (!PyContext.PythonOptions.Frames) {
                 return body;
             }
 
-            return Ast.Block([FunctionStackVariable], AddFrame(LocalContext, FuncCodeExpr, body));
+            return Ast.Block([FunctionStackVariable], AddFrame(LocalContext, FuncCodeExpr, body, publishLineNumber));
         }
 
         /// <summary>

@@ -318,9 +318,9 @@ namespace IronPython.Compiler.Ast {
         /// </summary>
         /// <param name="publishLineNumber">
         ///   Whether compiled code publishes its current line through the frame. It requires <see cref="LineNumberExpression"/> to be
-        ///   declared around the frame, which <see cref="ScopeStatement.WrapScopeStatements"/> does for code that can throw.
+        ///   declared around the frame, so pass <see cref="ScopeStatement.HasLineNumber"/> of the code.
         /// </param>
-        internal static MSAst.Expression AddFrame(MSAst.Expression localContext, MSAst.Expression codeObject, MSAst.Expression body, bool publishLineNumber = true)
+        internal static MSAst.Expression AddFrame(MSAst.Expression localContext, MSAst.Expression codeObject, MSAst.Expression body, bool publishLineNumber)
             => new FramedCodeExpression(localContext, codeObject, body, inGenerator: false, publishLineNumber);
 
         /// <summary>

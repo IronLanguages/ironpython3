@@ -56,6 +56,16 @@ namespace IronPython.Compiler.Ast {
         internal virtual bool IsGeneratorMethod => false;
 
         /// <summary>
+        ///   Whether the code declares <see cref="Node.LineNumberExpression"/> around its body (see <see cref="WrapScopeStatements"/>).
+        ///   Only then can the code store its current line in it, and its frame publish it (see <see cref="Node.AddFrame"/>).
+        /// </summary>
+        /// <remarks>
+        ///   <see cref="Node.LineNumberExpression"/> is a single variable shared by all code. In code that doesn't declare it, a reference
+        ///   to it binds to the variable of an enclosing code that does, which the compiler then hoists into a closure.
+        /// </remarks>
+        internal abstract bool HasLineNumber { get; }
+
+        /// <summary>
         /// The variable used to hold out parents closure tuple in our local scope.
         /// </summary>
         internal MSAst.ParameterExpression? LocalParentTuple { get; private set; }
@@ -549,19 +559,26 @@ namespace IronPython.Compiler.Ast {
         /// exception handling.  This ensures the line number is updated as the stack is unwound.
         /// </summary>
         internal MSAst.Expression/*!*/ WrapScopeStatements(MSAst.Expression/*!*/ body, bool canThrow) {
+            // The handler reads the line number.
+            Debug.Assert(!canThrow || HasLineNumber);
+
             if (canThrow) {
-                body = Ast.Block(
-                    new[] { LineNumberExpression, LineNumberUpdated },
-                    Ast.TryCatch(
-                        body,
-                        Ast.Catch(
-                            _catchException,
-                            Ast.Block(
-                                GetUpdateTrackbackExpression(_catchException),
-                                Ast.Rethrow(body.Type)
-                            )
+                body = Ast.TryCatch(
+                    body,
+                    Ast.Catch(
+                        _catchException,
+                        Ast.Block(
+                            GetUpdateTrackbackExpression(_catchException),
+                            Ast.Rethrow(body.Type)
                         )
                     )
+                );
+            }
+
+            if (HasLineNumber) {
+                body = Ast.Block(
+                    new[] { LineNumberExpression, LineNumberUpdated },
+                    body
                 );
             }
 

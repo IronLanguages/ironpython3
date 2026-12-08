@@ -65,6 +65,8 @@ namespace IronPython.Compiler.Ast {
 
         public Statement Body { get; set; }
 
+        internal override bool HasLineNumber => Body.CanThrow;
+
         public IList<Expression>? Decorators { get; internal set; }
 
         /// <summary>
@@ -317,7 +319,7 @@ namespace IronPython.Compiler.Ast {
             if (Body.CanThrow && GlobalParent.PyContext.PythonOptions.Frames) {
                 // FuncCodeExpr is set by Reduce() before class body lambda is generated.
                 Assert.NotNull(FuncCodeExpr);
-                bodyStmt = AddFrame(LocalContext, FuncCodeExpr!, bodyStmt);
+                bodyStmt = AddFrame(LocalContext, FuncCodeExpr!, bodyStmt, publishLineNumber: HasLineNumber);
                 locals.Add(FunctionStackVariable);
             }
 

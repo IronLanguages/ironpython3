@@ -108,6 +108,8 @@ namespace IronPython.Compiler.Ast {
 
         public Statement Body { get; set; }
 
+        internal override bool HasLineNumber => Body.CanThrow;
+
         public SourceLocation Header => GlobalParent.IndexToLocation(HeaderIndex);
 
         public int HeaderIndex { get; set; }
@@ -737,7 +739,7 @@ namespace IronPython.Compiler.Ast {
                     body = AddAsyncFrame(LocalContext, asyncFrame, codeObject, body);
 #endif
                 } else {
-                    body = AddFrame(LocalContext, codeObject, body);
+                    body = AddFrame(LocalContext, codeObject, body, publishLineNumber: HasLineNumber);
                     locals.Add(FunctionStackVariable);
                 }
             }

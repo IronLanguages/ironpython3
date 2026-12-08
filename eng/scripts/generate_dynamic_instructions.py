@@ -38,7 +38,7 @@ def get_type_params(i):
 def gen_instruction(cw, n):
     type_names = get_type_names(n)
     class_type_params = ','.join(type_names + ['TRet'])
-    func_type_params = ','.join(['CallSite'] + type_names + ['TRet'])
+    func_type_params = ','.join(['CallSite'] + [x + '?' for x in type_names] + ['TRet'])
     func_type = 'Func<%s>' % func_type_params
   
     cw.enter_block('internal sealed class DynamicInstruction<%s> : Instruction' % class_type_params)
@@ -61,7 +61,7 @@ def gen_instruction(cw, n):
     gen_interpreted_run(cw, n)
     cw.write('')
     cw.enter_block('public override string ToString()')
-    cw.write('return "Dynamic(" + _site.Binder.ToString() + ")";')
+    cw.write('return "Dynamic(" + _site.Binder + ")";')
     cw.exit_block()
     
     cw.exit_block()
@@ -72,7 +72,7 @@ def gen_interpreted_run(cw, n):
     
     args = '_site'
     for i in range(0, n):
-        args += ', (T%d)frame.Data[frame.StackIndex - %d]' % (i, n - i)
+        args += ', (T%d?)frame.Data[frame.StackIndex - %d]' % (i, n - i)
     
     cw.write('frame.Data[frame.StackIndex - %d] = _site.Target(%s);' % (n, args))\
     
@@ -105,9 +105,9 @@ def gen_run_method(cw, n, is_void):
         ret_type = 'void'
         name_extra = 'Void'
     else:
-        ret_type = 'TRet'
+        ret_type = 'TRet?'
         name_extra = ''
-        type_params.append(ret_type)
+        type_params.append('TRet')
         
     if type_params: types = '<' + ','.join(type_params) + '>'
     else: types = ''
@@ -133,7 +133,7 @@ def gen_run_method(cw, n, is_void):
     cw.write('try { _interpreter.Run(frame); } finally { frame.Leave(current); }')
     
     if not is_void: 
-        cw.write('return (TRet)frame.Pop();')
+        cw.write('return (TRet?)frame.Pop();')
         
     cw.exit_block()
     cw.write('')
@@ -144,16 +144,20 @@ def gen_run_maker(cw, n, is_void):
     if is_void:
         name_extra = 'Void'
         delegate_name = 'Action'
+        delegate_type_params = type_params
     else:
+        delegate_type_params = type_params + ['TRet?']
         type_params.append('TRet')
         name_extra = ''
         delegate_name = 'Func'
 
     if type_params: types = '<' + ','.join(type_params) + '>'
     else: types = ''
+    if delegate_type_params: delegate_types = '<' + ','.join(delegate_type_params) + '>'
+    else: delegate_types = ''
 
     cw.enter_block('internal static Delegate MakeRun%s%d%s(LightLambda lambda)' % (name_extra, n, types))
-    cw.write('return new %s%s(lambda.Run%s%d%s);' % (delegate_name, types, name_extra, n, types, ));
+    cw.write('return new %s%s(lambda.Run%s%d%s);' % (delegate_name, delegate_types, name_extra, n, types, ));
     cw.exit_block()
 
 def gen_run_methods(cw):

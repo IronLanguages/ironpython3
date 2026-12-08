@@ -16,7 +16,7 @@ def get_arr_args(i):
     return ['args[' + str(x) + ']' for x in range(i)]
 
 def get_object_args(i):
-    return ['object arg' + str(x) for x in range(i)]
+    return ['object? arg' + str(x) for x in range(i)]
 
 def get_type_names(i):
     if i == 1: return ['T0']
@@ -35,9 +35,17 @@ def get_type_params(i):
 def get_func_type_params(i):
     if i == 0: return ''
     return '<' + ', '.join(get_func_type_names(i)) + '>'
+
+def get_nullable_type_params(i):
+    if i == 0: return ''
+    return '<' + ', '.join(x + '?' for x in get_type_names(i)) + '>'
+
+def get_nullable_func_type_params(i):
+    if i == 0: return ''
+    return '<' + ', '.join([x + '?' for x in get_type_names(i - 1)] + ['TRet']) + '>'
     
 def gen_invoke_instance(cw):
-    cw.enter_block('public virtual object InvokeInstance(object instance, params object[] args)')
+    cw.enter_block('public virtual object? InvokeInstance(object? instance, params object?[] args)')
     cw.enter_block('switch(args.Length)')
     
     for i in range(MAX_HELPERS-1):
@@ -49,7 +57,7 @@ def gen_invoke_instance(cw):
     cw.write('')
 
 def gen_invoke(cw):
-    cw.enter_block('public virtual object Invoke(params object[] args)')
+    cw.enter_block('public virtual object? Invoke(params object?[] args)')
     cw.enter_block('switch(args.Length)')
     
     for i in range(MAX_HELPERS):
@@ -62,7 +70,7 @@ def gen_invoke(cw):
     
 def gen_invoke_base_methods(cw):
     for i in range(MAX_HELPERS):
-        cw.write('public virtual object Invoke(%s) { throw new InvalidOperationException(); }' % (', '.join(get_object_args(i)), ))
+        cw.write('public virtual object? Invoke(%s) { throw new InvalidOperationException(); }' % (', '.join(get_object_args(i)), ))
     cw.write('')
 
 def gen_fast_creation(cw):
@@ -83,7 +91,7 @@ def gen_fast_creation(cw):
     for i in range(MAX_ARGS):        
         cw.enter_block('private static CallInstruction FastCreate%s(MethodInfo target, ParameterInfo[] pi)' % get_type_params(i))
         
-        cw.write('Type t = TryGetParameterOrReturnType(target, pi, %d);' % (i, ))
+        cw.write('Type? t = TryGetParameterOrReturnType(target, pi, %d);' % (i, ))
         cw.enter_block('if (t is null)')
         
         typeArgs = ', '.join(get_type_names(i))
@@ -154,10 +162,11 @@ def get_get_helper_type(cw):
     cw.exit_block() # method
 
 def get_explicit_caching(cw): 
-    for delegate, type_params_maker, s in [('Func', get_func_type_params, 1), ('Action', get_type_params, 0)]:
+    for delegate, type_params_maker, nullable_type_params_maker, s in [('Func', get_func_type_params, get_nullable_func_type_params, 1), ('Action', get_type_params, get_nullable_type_params, 0)]:
         for i in range(MAX_HELPERS):
             type_params = type_params_maker(s + i)
-            cw.enter_block('public static MethodInfo Cache%s%s(%s%s method)' % (delegate, type_params, delegate, type_params))
+            nullable_type_params = nullable_type_params_maker(s + i)
+            cw.enter_block('public static MethodInfo Cache%s%s(%s%s method)' % (delegate, type_params, delegate, nullable_type_params))
             cw.write('var info = method.GetMethodInfo();')
             cw.enter_block('lock (_cache)')
             cw.write('_cache[info] = new %sCallInstruction%s(method);' % (delegate, type_params))            
@@ -186,9 +195,10 @@ def gen_call_instruction(cw):
 
 def gen_action_call_instruction(cw, i):
     type_params = get_type_params(i)
+    nullable_type_params = get_nullable_type_params(i)
 
     cw.enter_block('internal sealed class ActionCallInstruction%s : CallInstruction' % type_params) 
-    cw.write('private readonly Action%s _target;' % type_params)
+    cw.write('private readonly Action%s _target;' % nullable_type_params)
     
     # properties
     cw.write('public override MethodInfo Info { get { return _target.GetMethodInfo(); } }')
@@ -196,19 +206,19 @@ def gen_action_call_instruction(cw, i):
     cw.write('')
     
     # ctor(delegate)
-    cw.enter_block('public ActionCallInstruction(Action%s target)' % type_params)
+    cw.enter_block('public ActionCallInstruction(Action%s target)' % nullable_type_params)
     cw.write('_target = target;')
     cw.exit_block()
     cw.write('')
     
     # ctor(info)
     cw.enter_block('public ActionCallInstruction(MethodInfo target)')
-    cw.write('_target = (Action%s)target.CreateDelegate(typeof(Action%s));' % (type_params, type_params))
+    cw.write('_target = (Action%s)target.CreateDelegate(typeof(Action%s));' % (nullable_type_params, type_params))
     cw.exit_block()
     cw.write('')
     
     # invoke
-    cw.enter_block('public override object Invoke(%s)' % (', '.join(get_object_args(i)), ))       
+    cw.enter_block('public override object? Invoke(%s)' % (', '.join(get_object_args(i)), ))       
     cw.write('_target(%s);' % (', '.join(get_cast_args(i)), ))
     cw.write('return null;')
     cw.exit_block()
@@ -222,9 +232,10 @@ def gen_action_call_instruction(cw, i):
 
 def gen_func_call_instruction(cw, i):
     type_params = get_func_type_params(i)
+    nullable_type_params = get_nullable_func_type_params(i)
 
     cw.enter_block('internal sealed class FuncCallInstruction%s : CallInstruction' % type_params)
-    cw.write('private readonly Func%s _target;' % type_params)
+    cw.write('private readonly Func%s _target;' % nullable_type_params)
     
     # properties
     cw.write('public override MethodInfo Info { get { return _target.GetMethodInfo(); } }')
@@ -232,19 +243,19 @@ def gen_func_call_instruction(cw, i):
     cw.write('')
     
     # ctor(delegate)
-    cw.enter_block('public FuncCallInstruction(Func%s target)' % type_params)
+    cw.enter_block('public FuncCallInstruction(Func%s target)' % nullable_type_params)
     cw.write('_target = target;')
     cw.exit_block()
     cw.write('')
     
     # ctor(info)
     cw.enter_block('public FuncCallInstruction(MethodInfo target)')
-    cw.write('_target = (Func%s)target.CreateDelegate(typeof(Func%s));' % (type_params, type_params))
+    cw.write('_target = (Func%s)target.CreateDelegate(typeof(Func%s));' % (nullable_type_params, type_params))
     cw.exit_block()
     cw.write('')
     
     # invoke    
-    cw.enter_block('public override object Invoke(%s)' % (', '.join(get_object_args(i-1)), ))       
+    cw.enter_block('public override object? Invoke(%s)' % (', '.join(get_object_args(i-1)), ))       
     cw.write('return _target(%s);' % (', '.join(get_cast_args(i-1)), ))
     cw.exit_block()
     cw.write('')
@@ -261,7 +272,7 @@ def gen_interpreted_run(cw, n, isFunc):
     args = ''
     for i in range(0, n):
         if i > 0: args += ', '
-        args += '(T%d)frame.Data[frame.StackIndex - %d]' % (i, n - i)
+        args += '(T%d?)frame.Data[frame.StackIndex - %d]' % (i, n - i)
     
     if isFunc:
         call = 'frame.Data[frame.StackIndex - %d] = _target(%s);' % (n, args)
@@ -288,7 +299,7 @@ def gen_slow_caller(cw):
     cw.enter_block('internal sealed partial class MethodInfoCallInstruction : CallInstruction')
      
     for i in range(MAX_ARGS):
-        cw.enter_block('public override object Invoke(%s)' % (', '.join(get_object_args(i)), ))
+        cw.enter_block('public override object? Invoke(%s)' % (', '.join(get_object_args(i)), ))
         cw.write('return InvokeWorker(%s);' % (', '.join(get_args(i)), ))
         cw.exit_block()
     

@@ -83,6 +83,8 @@ namespace IronPython.Compiler.Ast {
 
         internal override bool IsGlobal => true;
 
+        internal override bool HasLineNumber => false;
+
         internal override string[] ParameterNames => _parameterNames;
 
         internal override int ArgCount => _argCount;

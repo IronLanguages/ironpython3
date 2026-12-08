@@ -349,6 +349,17 @@ namespace IronPython.Compiler.Ast {
             get { return _body; }
         }
 
+        internal override bool HasLineNumber => !IsSimpleEval && Body.CanThrow;
+
+        /// <summary>
+        ///   Whether the code is an eval simple enough to reduce to its expression alone (see <see cref="ReduceWorker"/>).
+        /// </summary>
+        private bool IsSimpleEval
+            => _body is ReturnStatement &&
+                (_languageFeatures == ModuleOptions.None ||
+                _languageFeatures == (ModuleOptions.ExecOrEvalCode | ModuleOptions.Interpret) ||
+                _languageFeatures == (ModuleOptions.ExecOrEvalCode | ModuleOptions.Interpret | ModuleOptions.LightThrow));
+
         public bool IsModule { get; }
 
         #endregion
@@ -365,10 +376,7 @@ namespace IronPython.Compiler.Ast {
         }
 
         internal MSAst.Expression ReduceWorker() {
-            if (_body is ReturnStatement retStmt &&
-                (_languageFeatures == ModuleOptions.None ||
-                _languageFeatures == (ModuleOptions.ExecOrEvalCode | ModuleOptions.Interpret) ||
-                _languageFeatures == (ModuleOptions.ExecOrEvalCode | ModuleOptions.Interpret | ModuleOptions.LightThrow))) {
+            if (IsSimpleEval) {
                 // for simple eval's we can construct a simple tree which just
                 // leaves the value on the stack.  Return's can't exist in modules
                 // so this is always safe.
@@ -377,9 +385,9 @@ namespace IronPython.Compiler.Ast {
                 var ret = (ReturnStatement)_body;
                 Ast simpleBody;
                 if ((_languageFeatures & ModuleOptions.LightThrow) != 0) {
-                    simpleBody = LightExceptions.Rewrite(retStmt.Expression.Reduce());
+                    simpleBody = LightExceptions.Rewrite(ret.Expression.Reduce());
                 } else {
-                    simpleBody = retStmt.Expression.Reduce();
+                    simpleBody = ret.Expression.Reduce();
                 }
 
                 var start = IndexToLocation(ret.Expression.StartIndex);
@@ -396,8 +404,7 @@ namespace IronPython.Compiler.Ast {
                             end.Column
                         ),
                         AstUtils.Convert(simpleBody, typeof(object))
-                    ),
-                    publishLineNumber: false // there is no line number variable
+                    )
                 );
             }
 
@@ -423,7 +430,7 @@ namespace IronPython.Compiler.Ast {
 
             MSAst.Expression body = Ast.Block(block.ToReadOnlyCollection());
 
-            body = AddModuleFrame(body, publishLineNumber: Body.CanThrow);
+            body = AddModuleFrame(body);
 
             body = WrapScopeStatements(body, Body.CanThrow);   // new ComboActionRewriter().VisitNode(Transform(ag))
 
@@ -446,13 +453,12 @@ namespace IronPython.Compiler.Ast {
         /// <summary>
         ///   Adds the frame of module, exec or eval code, which the code pushes and pops itself, as functions and class bodies do.
         /// </summary>
-        /// <param name="publishLineNumber">Whether the code has a line number variable to publish (see <see cref="Node.AddFrame"/>).</param>
-        private MSAst.Expression AddModuleFrame(MSAst.Expression body, bool publishLineNumber) {
+        private MSAst.Expression AddModuleFrame(MSAst.Expression body) {
             if (!PyContext.PythonOptions.Frames) {
                 return body;
             }
 
-            return Ast.Block([FunctionStackVariable], AddFrame(LocalContext, FuncCodeExpr, body, publishLineNumber));
+            return Ast.Block([FunctionStackVariable], AddFrame(LocalContext, FuncCodeExpr, body, publishLineNumber: HasLineNumber));
         }
 
         /// <summary>

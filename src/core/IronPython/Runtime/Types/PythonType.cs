@@ -1820,6 +1820,14 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
 
             Name = name;
             QualName = name;
+            if (vars.TryGetValue("__qualname__", out object qualname)) {
+                // __qualname__ is not an attribute of the class, it is stored in the type itself
+                QualName = qualname switch {
+                    string s => s,
+                    Extensible<string> es => es.Value,
+                    _ => throw PythonOps.TypeError("type __qualname__ must be a str, not {0}", PythonOps.GetPythonTypeName(qualname)),
+                };
+            }
             _bases = GetBasesAsList(bases).ToArray();
             _pythonContext = context.LanguageContext;
             _resolutionOrder = CalculateMro(this, _bases);
@@ -2114,7 +2122,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
             }
 
             foreach (var kvp in vars) {
-                if (kvp.Key is string skey && skey != "__classcell__") {
+                if (kvp.Key is string skey && skey != "__classcell__" && skey != "__qualname__") {
                     PopulateSlot(skey, kvp.Value);
                 }
             }

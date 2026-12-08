@@ -302,7 +302,8 @@ namespace IronPython.Compiler.Ast {
             // __module__ = __name__
             MSAst.Expression modStmt = SetLocalName("__module__", AstUtils.Convert(GetVariableExpression(ModuleNameVariable!), typeof(object)));
 
-            // TODO: set __qualname__
+            // __qualname__ = "..."
+            MSAst.Expression qualnameStmt = SetLocalName("__qualname__", Ast.Constant(QualifiedName, typeof(string)));
 
             // __doc__ = """..."""
             MSAst.Expression? docStmt = null;
@@ -331,7 +332,7 @@ namespace IronPython.Compiler.Ast {
                 Ast.Block(
                     Ast.Block(init),
                     modStmt,
-                    // __qualname__
+                    qualnameStmt,
                     docStmt is not null ? docStmt : AstUtils.Empty(),
                     bodyStmt,
                     assignClassCellStmt is not null ? assignClassCellStmt : AstUtils.Empty(),

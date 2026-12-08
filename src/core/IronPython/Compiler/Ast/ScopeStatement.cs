@@ -94,6 +94,36 @@ namespace IronPython.Compiler.Ast {
 
         public virtual string Name => "<unknown scope>";
 
+        private string? _qualifiedName;
+
+        /// <summary>
+        /// The qualified name of the scope as defined by PEP 3155, e.g. <c>Class.method</c>
+        /// or <c>function.&lt;locals&gt;.inner</c>.
+        /// </summary>
+        internal virtual string QualifiedName => _qualifiedName ??= GetQualifiedName();
+
+        private string GetQualifiedName() {
+            if (IsGlobal) return Name; // the code of a module has no enclosing scope
+
+            string name = this is FunctionDefinition { IsLambda: true } ? "<lambda>" : Name;
+
+            // a name declared global in the enclosing scope is not qualified
+            PythonVariable? variable = this switch {
+                FunctionDefinition function => function.PythonVariable,
+                ClassDefinition @class => @class.PythonVariable,
+                _ => null,
+            };
+            if (variable?.Kind == VariableKind.Global) return name;
+
+            ScopeStatement parent = Parent;
+            return parent switch {
+                // like in CPython, there is no <locals> for the scopes of comprehensions and generator expressions
+                FunctionDefinition { IsGeneratorExpression: false } => parent.QualifiedName + ".<locals>." + name,
+                FunctionDefinition or ClassDefinition or ComprehensionScope => parent.QualifiedName + "." + name,
+                _ => name,
+            };
+        }
+
         internal virtual string Filename => GlobalParent.SourceUnit.Path ?? "<string>";
 
         /// <summary>

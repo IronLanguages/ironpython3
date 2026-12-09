@@ -3374,4 +3374,19 @@ class ClassTest(IronPythonTestCase):
         self.assertIn('_Inner__n', vars(inner))
         self.assertIn('_Outer__o', vars(outer))
 
+    def test_reduce_super(self):
+        import copy
+
+        class C:
+            def __init__(self):
+                self.x = 1
+
+            def __reduce__(self):
+                return super().__reduce__()
+
+        c = C()
+        self.assertEqual(c.__reduce__(), object.__reduce__(c))
+        self.assertEqual(copy.copy(c).x, 1)
+        self.assertEqual(copy.deepcopy(c).x, 1)
+
 run_test(__name__)

@@ -42,7 +42,7 @@ namespace IronPython.SQLite
             string database,
             double timeout=0.0,
             int detect_types=0,
-            string isolation_level=null,
+            string isolation_level="",
             bool check_same_thread=true,
             object factory=null,
             int cached_statements=0)

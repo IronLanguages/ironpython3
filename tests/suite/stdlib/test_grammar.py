@@ -26,7 +26,6 @@ def load_tests(loader, standard_tests, pattern):
                 test.test_grammar.GrammarTests('test_var_annot_refleak'), # https://github.com/IronLanguages/ironpython3/issues/106
                 test.test_grammar.GrammarTests('test_var_annot_simple_exec'), # https://github.com/IronLanguages/ironpython3/issues/106
                 test.test_grammar.GrammarTests('test_var_annot_syntax_errors'), # https://github.com/IronLanguages/ironpython3/issues/106
-                test.test_grammar.TokenTests('test_underscore_literals'), # https://github.com/IronLanguages/ironpython3/issues/105
             ]
 
         skip_tests = []

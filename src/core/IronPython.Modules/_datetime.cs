@@ -304,6 +304,34 @@ namespace IronPython.Modules {
             #endregion
         }
 
+        /// <summary>
+        /// Appends the time in ISO format, with the terms selected by <paramref name="timespec"/>.
+        /// </summary>
+        internal static void FormatTime(StringBuilder sb, int hour, int minute, int second, int microsecond, string timespec) {
+            switch (timespec) {
+                case "auto":
+                    if (microsecond != 0) goto case "microseconds";
+                    goto case "seconds";
+                case "hours":
+                    sb.AppendFormat("{0:d2}", hour);
+                    break;
+                case "minutes":
+                    sb.AppendFormat("{0:d2}:{1:d2}", hour, minute);
+                    break;
+                case "seconds":
+                    sb.AppendFormat("{0:d2}:{1:d2}:{2:d2}", hour, minute, second);
+                    break;
+                case "milliseconds":
+                    sb.AppendFormat("{0:d2}:{1:d2}:{2:d2}.{3:d3}", hour, minute, second, microsecond / 1000);
+                    break;
+                case "microseconds":
+                    sb.AppendFormat("{0:d2}:{1:d2}:{2:d2}.{3:d6}", hour, minute, second, microsecond);
+                    break;
+                default:
+                    throw PythonOps.ValueError("Unknown timespec value");
+            }
+        }
+
         internal static void ThrowIfInvalid(timedelta? delta, string funcname) {
             if (delta != null) {
                 if (delta._microseconds != 0 || delta._seconds % 60 != 0) {
@@ -985,11 +1013,10 @@ namespace IronPython.Modules {
                 }
             }
 
-            public string isoformat(char sep = 'T') {
+            public string isoformat(char sep = 'T', [NotNone] string timespec = "auto") {
                 StringBuilder sb = new StringBuilder();
-                sb.AppendFormat("{0:d4}-{1:d2}-{2:d2}{3}{4:d2}:{5:d2}:{6:d2}", year, month, day, sep, hour, minute, second);
-
-                if (microsecond != 0) sb.AppendFormat(".{0:d6}", microsecond);
+                sb.AppendFormat("{0:d4}-{1:d2}-{2:d2}{3}", year, month, day, sep);
+                PythonDateTime.FormatTime(sb, hour, minute, second, microsecond, timespec);
 
                 timedelta? delta = utcoffset();
                 if (delta != null) {
@@ -1292,15 +1319,11 @@ namespace IronPython.Modules {
                 return new time(lhour, lminute, lsecond, lmicrosecond, tz);
             }
 
-            public object isoformat() {
-                return ToString();
-            }
+            public override string ToString() => isoformat();
 
-            public override string ToString() {
+            public string isoformat([NotNone] string timespec = "auto") {
                 StringBuilder sb = new StringBuilder();
-                sb.AppendFormat("{0:d2}:{1:d2}:{2:d2}", hour, minute, second);
-
-                if (microsecond != 0) sb.AppendFormat(".{0:d6}", microsecond);
+                PythonDateTime.FormatTime(sb, hour, minute, second, microsecond, timespec);
 
                 timedelta? delta = utcoffset();
                 if (delta != null) {

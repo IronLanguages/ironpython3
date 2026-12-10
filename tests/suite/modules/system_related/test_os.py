@@ -73,4 +73,9 @@ class OsTest(IronPythonTestCase):
         finally:
             os.umask(old)
 
+    def test_cpu_count(self):
+        cpus = os.cpu_count()
+        self.assertIsInstance(cpus, int)
+        self.assertGreater(cpus, 0)
+
 run_test(__name__)

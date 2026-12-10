@@ -44,7 +44,7 @@ namespace IronPython.Modules {
          * Windows:
          * {'execve', '_isdir', 'getlogin', 'get_inheritable', 'statvfs_result', 'readlink', 'stat_float_times', 'getppid',
          * '_getdiskusage', 'execv', 'set_inheritable', 'device_encoding', 'isatty', '_getvolumepathname',
-         * 'times_result', 'cpu_count', 'get_handle_inheritable', 'set_handle_inheritable'}
+         * 'times_result', 'get_handle_inheritable', 'set_handle_inheritable'}
          */
 
 #if FEATURE_PROCESS
@@ -359,7 +359,7 @@ namespace IronPython.Modules {
             }
         }
 
-        public static object? cpu_count() => null; // TODO: implement me!
+        public static int cpu_count() => Environment.ProcessorCount;
 
         public static int dup(CodeContext/*!*/ context, int fd) {
             PythonFileManager fileManager = context.LanguageContext.FileManager;

@@ -26,7 +26,6 @@ def load_tests(loader, standard_tests, pattern):
 
     if is_ironpython:
         failing_tests = [
-            sqlite3.test.dbapi.ConnectionTests('CheckInTransaction'),
             sqlite3.test.dbapi.CursorTests('CheckExecuteArgStringWithZeroByte'),
             sqlite3.test.dbapi.CursorTests('CheckExecuteDictMapping_Mapping'),
             sqlite3.test.dbapi.CursorTests('CheckExecuteManyIterator'),
@@ -73,7 +72,6 @@ def load_tests(loader, standard_tests, pattern):
             sqlite3.test.regression.RegressionTests('CheckCursorRegistration'),
             sqlite3.test.regression.RegressionTests('CheckErrorMsgDecodeError'),
             sqlite3.test.regression.RegressionTests('CheckNullCharacter'),
-            sqlite3.test.regression.RegressionTests('CheckOnConflictRollback'),
             sqlite3.test.regression.RegressionTests('CheckRecursiveCursorUse'),
             sqlite3.test.regression.RegressionTests('CheckStrSubclass'),
             sqlite3.test.regression.RegressionTests('CheckTypeMapUsage'),

@@ -153,6 +153,7 @@ jobs:
           brew install mono
         displayName: Install Mono
         condition: and(ne(variables.osName, 'Windows'), eq(variables.framework, 'net462'))
+        timeoutInMinutes: 10
 
       # Build & Test
       - powershell: ./make.ps1

@@ -185,6 +185,12 @@ namespace IronPython.SQLite
                 rc = Sqlite3.sqlite3_bind_text(st, index, (string)arg, -1, Sqlite3.SQLITE_TRANSIENT);
             else if(arg is byte[])
                 rc = Sqlite3.sqlite3_bind_blob(this.st, index, (byte[])arg, -1, Sqlite3.SQLITE_TRANSIENT);
+            else if(arg is IBufferProtocol bufferProtocol)
+            {
+                // bytes, bytearray, memoryview...
+                using IPythonBuffer buffer = bufferProtocol.GetBuffer();
+                rc = Sqlite3.sqlite3_bind_blob(this.st, index, buffer.AsReadOnlySpan().ToArray(), -1, Sqlite3.SQLITE_TRANSIENT);
+            }
             else
                 throw PythonSQLite.MakeInterfaceError("Unable to bind parameter {0} - unsupported type {1}".Format(index, arg.GetType()));
 

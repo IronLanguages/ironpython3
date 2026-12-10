@@ -90,4 +90,9 @@ class OsTest(IronPythonTestCase):
         self.assertRaises(OSError, os.get_blocking, r)
         self.assertRaises(OSError, os.set_blocking, r, True)
 
+    def test_cpu_count(self):
+        cpus = os.cpu_count()
+        self.assertIsInstance(cpus, int)
+        self.assertGreater(cpus, 0)
+
 run_test(__name__)

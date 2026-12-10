@@ -73,4 +73,21 @@ class OsTest(IronPythonTestCase):
         finally:
             os.umask(old)
 
+    @unittest.skipIf(is_windows, "get_blocking and set_blocking are not available on Windows before Python 3.12")
+    def test_blocking(self):
+        r, w = os.pipe()
+        try:
+            self.assertTrue(os.get_blocking(r))
+            os.set_blocking(r, False)
+            self.assertFalse(os.get_blocking(r))
+            self.assertTrue(os.get_blocking(w))
+            os.set_blocking(r, True)
+            self.assertTrue(os.get_blocking(r))
+        finally:
+            os.close(r)
+            os.close(w)
+
+        self.assertRaises(OSError, os.get_blocking, r)
+        self.assertRaises(OSError, os.set_blocking, r, True)
+
 run_test(__name__)

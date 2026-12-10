@@ -6,11 +6,13 @@
 //
 
 using System;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Community.CsharpSqlite;
 using IronPython.Runtime;
+using IronPython.Runtime.Exceptions;
 using IronPython.Runtime.Operations;
 using IronPython.Runtime.Types;
 using Microsoft.Scripting.Runtime;
@@ -69,6 +71,48 @@ Registers a converter with pysqlite. Non-standard.")]
         public static void register_converter(CodeContext context, string type, object converter)
         {
             converters[type.ToUpperInvariant()] = converter;
+        }
+
+        [Documentation("adapt(obj, protocol, alternate)\n\nAdapt given object to given protocol. Non-standard.")]
+        public static object adapt(CodeContext context, object obj, [Optional] object proto, [Optional] object alt)
+        {
+            if(proto is Missing)
+                proto = DynamicHelpers.GetPythonTypeFromType(typeof(PrepareProtocol));
+
+            object key = new PythonTuple(DefaultContext.Default, new[] { DynamicHelpers.GetPythonType(obj), proto });
+            if(adapters.TryGetValue(key, out object adapter))
+                return PythonCalls.Call(context, adapter, obj);
+
+            // let the protocol adapt the object, then the object adapt itself
+            if(TryAdapt(context, proto, "__adapt__", obj, out object adapted))
+                return adapted;
+
+            if(TryAdapt(context, obj, "__conform__", proto, out adapted))
+                return adapted;
+
+            if(alt is Missing)
+                throw MakeProgrammingError("can't adapt");
+
+            return alt;
+        }
+
+        private static bool TryAdapt(CodeContext context, object target, string method, object arg, out object adapted)
+        {
+            adapted = null;
+            if(!PythonOps.TryGetBoundAttr(context, target, method, out object func))
+                return false;
+
+            try
+            {
+                adapted = PythonCalls.Call(context, func, arg);
+            }
+            catch(Exception e) when(PythonOps.IsInstance(context, PythonExceptions.ToPython(e), PythonExceptions.TypeError))
+            {
+                // like CPython, a TypeError means that this way of adapting does not apply
+                return false;
+            }
+
+            return adapted != null;
         }
 
         public class PrepareProtocol { }

@@ -5,16 +5,16 @@
 // Copyright (c) Jeff Hardy 2010-2012.
 //
 
-using Community.CsharpSqlite;
 
 namespace IronPython.SQLite
 {
     internal static class Util
     {
-        public static int Step(Sqlite3.Vdbe statement)
+        public static int Step(Sqlite3.sqlite3_stmt statement)
         {
+            // SQLite prepares no statement for an empty one, e.g. only a comment: there is nothing to do
             if(statement == null)
-                return Sqlite3.SQLITE_OK;
+                return Sqlite3.SQLITE_DONE;
             else
                 return Sqlite3.sqlite3_step(statement);
         }

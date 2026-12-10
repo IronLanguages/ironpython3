@@ -62,6 +62,12 @@ function GenerateRunSettings([String] $framework, [String] $platform, [String] $
         $targetPlatform.InnerText = $platform
         $runConfiguration.AppendChild($targetPlatform) | Out-Null
     }
+    if ($framework -eq "net462" -and $global:isUnix) {
+        # Mono can segfault in AppDomain.Unload at the end of a run
+        $disableAppDomain = $doc.CreateElement("DisableAppDomain")
+        $disableAppDomain.InnerText = "true"
+        $runConfiguration.AppendChild($disableAppDomain) | Out-Null
+    }
 
     $testRunParameters = $doc.CreateElement("TestRunParameters")
     $runSettings.AppendChild($testRunParameters) | Out-Null
@@ -190,6 +196,10 @@ function RunTestTasks($tasks) {
 function Test([String] $target, [String] $configuration, [String[]] $frameworks, [String] $platform) {
     Write-Host "Scheduling Test Tasks"
     Write-Host
+
+    # TODO: remove once Microsoft.Testing.Platform ships the fix for https://github.com/microsoft/testfx/issues/12713
+    # (its telemetry thread crashes the test host at exit on Mono)
+    $env:TESTINGPLATFORM_TELEMETRY_OPTOUT = "1"
 
     $tasks = @()
     foreach ($framework in $frameworks) {

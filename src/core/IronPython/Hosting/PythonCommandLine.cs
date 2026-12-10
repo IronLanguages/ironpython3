@@ -34,6 +34,8 @@ namespace IronPython.Hosting {
 
         private new PythonConsoleOptions Options => (PythonConsoleOptions)base.Options;
 
+        private Scope CurrentScope => Scope ?? throw new InvalidOperationException("The command line has no scope.");
+
         public PythonCommandLine() {
         }
 
@@ -54,7 +56,7 @@ namespace IronPython.Hosting {
             object? nonIntegerCode;
             int exitCode = e.GetExitCode(out nonIntegerCode);
             if (nonIntegerCode != null) {
-                Console.WriteLine(nonIntegerCode.ToString(), Style.Error);
+                Console.WriteLine(nonIntegerCode.ToString() ?? "", Style.Error);
             }
             return exitCode;
         }
@@ -434,7 +436,7 @@ namespace IronPython.Hosting {
         protected override string Prompt {
             get {
                 if (Engine.GetSysModule().TryGetVariable("ps1", out object? value)) {
-                    var context = ((PythonScopeExtension)Scope.GetExtension(Language.ContextId)!).ModuleContext.GlobalContext;
+                    var context = ((PythonScopeExtension)CurrentScope.GetExtension(Language.ContextId)!).ModuleContext.GlobalContext;
 
                     return PythonOps.ToString(context, value);
                 }
@@ -446,7 +448,7 @@ namespace IronPython.Hosting {
         public override string PromptContinuation {
             get {
                 if (Engine.GetSysModule().TryGetVariable("ps2", out object? value)) {
-                    var context = ((PythonScopeExtension)Scope.GetExtension(Language.ContextId)!).ModuleContext.GlobalContext;
+                    var context = ((PythonScopeExtension)CurrentScope.GetExtension(Language.ContextId)!).ModuleContext.GlobalContext;
 
                     return PythonOps.ToString(context, value);
                 }
@@ -522,14 +524,14 @@ namespace IronPython.Hosting {
         /// </summary>
         private int? RunOneInteraction() {
             bool continueInteraction;
-            string s = ReadStatement(out continueInteraction);
+            string? s = ReadStatement(out continueInteraction);
 
             if (continueInteraction == false) {
                 PythonContext.DispatchCommand(null); // Notify dispatcher that we're done
                 return 0;
             }
 
-            if (String.IsNullOrEmpty(s)) {
+            if (s is null || s.Length == 0) {
                 // Is it an empty line?
                 Console.Write(String.Empty, Style.Out);
                 return null;
@@ -537,13 +539,14 @@ namespace IronPython.Hosting {
 
 
             SourceUnit su = Language.CreateSnippet(s, "<stdin>", SourceCodeKind.InteractiveCode);
-            PythonCompilerOptions pco = (PythonCompilerOptions)Language.GetCompilerOptions(Scope);
+            Scope scope = CurrentScope;
+            PythonCompilerOptions pco = (PythonCompilerOptions)Language.GetCompilerOptions(scope);
             pco.Module |= ModuleOptions.ExecOrEvalCode;
 
             Action action = delegate () {
                 try {
                     var sc = su.Compile(pco, ErrorSink) ?? throw new InvalidOperationException("Compilation failed without reporting errors");
-                    sc.Run(Scope);
+                    sc.Run(scope);
                 } catch (Exception e) {
                     if (e is SystemExitException) {
                         throw;

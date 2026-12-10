@@ -288,10 +288,10 @@ class FdTest(IronPythonTestCase):
         for file, fd, mode in [(sys.stdin, 0, 'r'), (sys.stdout, 1, 'w'), (sys.stderr, 2, 'w')]:
             with self.subTest(fd=fd):
                 self.assertEqual(file.fileno(), fd)
-                if os.fstat(fd).st_mode & 0x1000:
-                    continue # stdio stream redirected
-
                 self.assertFalse(file.buffer.raw.closefd)
+                if not (is_cli and os.isatty(fd)):
+                    continue # only IronPython keeps new file objects from closing the console
+
                 with open(fd, mode=mode, closefd=True) as file2:
                     self.assertFalse(file2.buffer.raw.closefd)
                 with open(fd, mode=mode, closefd=True) as file3:

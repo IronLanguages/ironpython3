@@ -120,7 +120,9 @@ namespace IronPython.Runtime.Operations {
         /// Runs the pickle protocol
         /// </summary>
         public static object? __reduce__(CodeContext/*!*/ context, object self) {
-            return __reduce_ex__(context, self, 0);
+            // Do not go through __reduce_ex__: it calls an overridden __reduce__,
+            // so a subclass calling super().__reduce__() would recurse forever
+            return ReduceProtocol0(context, self);
         }
 
         /// <summary>

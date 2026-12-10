@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 
+using IronPython.Runtime.Exceptions;
 using IronPython.Runtime.Types;
 
 using Microsoft.Scripting.Actions.Calls;
@@ -104,7 +105,7 @@ namespace IronPython.Runtime.Operations {
             try {
                 object attrVal = ObjectOps.__getattribute__(DefaultContext.DefaultCLS, self, name);
                 return (attrVal == null) ? typeof(NoneTypeOps) : attrVal.GetType();
-            } catch (Exception ex) when (!(ex is OutOfMemoryException || ex is System.Threading.ThreadAbortException || ex is IronPython.Runtime.Exceptions.SystemExitException || ex is Microsoft.Scripting.KeyboardInterruptException)) {
+            } catch (Exception ex) when (PythonOps.IsInstance(PythonExceptions.ToPython(ex), PythonExceptions.Exception)) {
                 return typeof(object);
             }
         }

@@ -109,4 +109,35 @@ class Sqlite3Test(unittest.TestCase):
             sqlite3.adapt(TypeErrorConform())
         self.assertRaises(ValueError, sqlite3.adapt, ValueErrorConform())
 
+    def test_converter_input(self):
+        con = sqlite3.connect(":memory:", detect_types=sqlite3.PARSE_DECLTYPES)
+        sqlite3.register_converter("ipytest", lambda b: b)
+        try:
+            con.execute("CREATE TABLE t (x ipytest)")
+            for value in ("é€", 12, 1.5, b"\x00\xff", "", b"", None):
+                con.execute("INSERT INTO t VALUES (?)", (value,))
+            self.assertEqual([x for x, in con.execute("SELECT x FROM t")],
+                             ["é€".encode("utf-8"), b"12", b"1.5", b"\x00\xff", None, None, None])
+        finally:
+            del sqlite3.converters["IPYTEST"]
+            con.close()
+
+    def test_bind_buffers(self):
+        con = sqlite3.connect(":memory:")
+        con.execute("CREATE TABLE t (x)")
+        for value in (b"a", bytearray(b"b"), memoryview(b"c")):
+            con.execute("INSERT INTO t VALUES (?)", (value,))
+        self.assertEqual(con.execute("SELECT x, typeof(x) FROM t").fetchall(),
+                         [(b"a", "blob"), (b"b", "blob"), (b"c", "blob")])
+        con.close()
+
+    def test_compound_select_limit(self):
+        con = sqlite3.connect(":memory:")
+        sql = " UNION ALL ".join("SELECT %d" % i for i in range(500))
+        self.assertEqual(len(con.execute(sql).fetchall()), 500)
+        sql += " UNION ALL SELECT 500"
+        with self.assertRaisesRegex(sqlite3.OperationalError, "too many terms in compound SELECT"):
+            con.execute(sql)
+        con.close()
+
 run_test(__name__)

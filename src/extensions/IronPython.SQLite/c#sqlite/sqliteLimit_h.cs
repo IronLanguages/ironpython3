@@ -89,7 +89,7 @@ namespace Community.CsharpSqlite
 ** any limit on the number of terms in a compount SELECT.
 */
 #if !SQLITE_MAX_COMPOUND_SELECT
-    const int SQLITE_MAX_COMPOUND_SELECT = 250;
+    const int SQLITE_MAX_COMPOUND_SELECT = 500;
 #endif
 
     /*

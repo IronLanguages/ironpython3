@@ -864,7 +864,7 @@ namespace IronPython.Runtime {
         }
 
         private static double ParseFloatNoCatch(string text, bool replaceUnicode = true) {
-            string s = replaceUnicode ? ReplaceUnicodeCharacters(text) : text;
+            string s = RemoveUnderscores(replaceUnicode ? ReplaceUnicodeCharacters(text) : text);
             switch (s.ToLowerAsciiTriggered().lstrip()) {
                 case "nan":
                 case "+nan":
@@ -888,6 +888,29 @@ namespace IronPython.Runtime {
                     }
                     return (res == 0.0 && text.lstrip().StartsWith('-')) ? DoubleOps.NegativeZero : res;
             }
+        }
+
+        /// <summary>
+        /// Removes the underscores separating digits (PEP 515). Throws a <see cref="FormatException"/>
+        /// if an underscore is not between two digits.
+        /// </summary>
+        private static string RemoveUnderscores(string text) {
+            if (text.IndexOf('_') < 0) return text;
+
+            var sb = new StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++) {
+                char ch = text[i];
+                if (ch == '_') {
+                    if (i == 0 || i == text.Length - 1 || !IsDigit(text[i - 1]) || !IsDigit(text[i + 1])) {
+                        throw new FormatException();
+                    }
+                    continue;
+                }
+                sb.Append(ch);
+            }
+            return sb.ToString();
+
+            static bool IsDigit(char ch) => ch >= '0' && ch <= '9';
         }
 
         private static string ReplaceUnicodeCharacters(string text) {
@@ -971,7 +994,7 @@ namespace IronPython.Runtime {
         public static Complex ParseImaginary(string text) {
             try {
                 return MathUtils.MakeImaginary(double.Parse(
-                    text.Substring(0, text.Length - 1),
+                    RemoveUnderscores(text.Substring(0, text.Length - 1)),
                     System.Globalization.CultureInfo.InvariantCulture.NumberFormat
                     ));
             } catch (OverflowException) {

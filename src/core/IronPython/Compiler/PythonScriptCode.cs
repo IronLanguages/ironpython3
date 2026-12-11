@@ -114,7 +114,7 @@ namespace IronPython.Compiler {
             if (ShouldInterpret(pc)) {
                 func = lambda.Compile(pc.Options.CompilationThreshold);
             } else {
-                func = CompilerHelpers.Compile(lambda.ReduceToLambda(), pc.EmitDebugSymbols(Ast.CompilerContext.SourceUnit));
+                func = lambda.ReduceToLambda().CompileWithDebugSymbols(pc.EmitDebugSymbols(Ast.CompilerContext.SourceUnit));
             }
 
             return func;
@@ -173,7 +173,7 @@ namespace IronPython.Compiler {
 
                 LookupCompilationDelegate func = ShouldInterpret(pc)
                     ? lambda.LightCompile(pc.Options.CompilationThreshold)
-                    : CompilerHelpers.Compile(lambda, pc.EmitDebugSymbols(Ast.CompilerContext.SourceUnit));
+                    : lambda.CompileWithDebugSymbols(pc.EmitDebugSymbols(Ast.CompilerContext.SourceUnit));
 
                 _tracingTarget = func;
                 debugProperties.Code = EnsureFunctionCode(_tracingTarget, true, true);

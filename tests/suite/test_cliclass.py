@@ -456,6 +456,47 @@ class CliClassTestCase(IronPythonTestCase):
         else:
             self.fail("Unreachable code reached")
 
+    def test_type_descs_getter_raises(self):
+        from IronPythonTest import TypeDescTests
+        if is_netcoreapp:
+            clr.AddReference("System.ComponentModel.Primitives")
+
+        test = TypeDescTests()
+
+        class Model(object):
+            plain = 5
+
+            @property
+            def good(self):
+                return 7
+
+            @property
+            def raises(self):
+                raise ValueError("getter failed")
+
+        props = {p.Name: p for p in test.GetProperties(Model())}
+        self.assertEqual(props['raises'].PropertyType, System.Object)
+        self.assertEqual(props['good'].PropertyType, System.Int32)
+        self.assertEqual(props['plain'].PropertyType, System.Int32)
+        with self.assertRaises(ValueError):
+            props['raises'].GetValue(Model())
+
+        class Exits(object):
+            @property
+            def exits(self):
+                raise SystemExit(3)
+
+        with self.assertRaises(SystemExit):
+            test.GetProperties(Exits())
+
+        class Interrupts(object):
+            @property
+            def interrupts(self):
+                raise KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            test.GetProperties(Interrupts())
+
     def test_char(self):
         for x in range(256):
             c = System.Char.Parse(chr(x))

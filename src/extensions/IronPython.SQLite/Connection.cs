@@ -25,10 +25,6 @@ namespace IronPython.SQLite
 {
     public static partial class PythonSQLite
     {
-        /// <summary>An exception raised by a callback, to raise once SQLite returns.</summary>
-        [ThreadStatic]
-        internal static Exception callbackException;
-
         [PythonType]
         public class Connection
         {
@@ -119,11 +115,8 @@ namespace IronPython.SQLite
 
                 if(this.db != null)
                 {
-                    // statements that are still open are finalized when they are collected
-                    int rc = Sqlite3.sqlite3_close(this.db);
-                    if(rc != Sqlite3.SQLITE_OK)
-                        throw GetSqliteError(this.db, null);
-
+                    // the connection is closed once the statements that are still open are collected
+                    Sqlite3.sqlite3_close(this.db);
                     this.db = null;
                 }
             }
@@ -407,7 +400,7 @@ namespace IronPython.SQLite
                     catch(Exception e)
                     {
                         // raised once the statement has been stepped
-                        callbackException = e;
+                        Sqlite3.SetCallbackException(ctx, e);
                         Sqlite3.sqlite3_result_error(ctx, "user-defined aggregate has no 'step' method");
                         return;
                     }
@@ -599,9 +592,11 @@ namespace IronPython.SQLite
             [Documentation("Abort any pending database operation. Non-standard.")]
             public void interrupt()
             {
-                checkConnection();
+                Sqlite3.sqlite3 db = this.db; // close() may run meanwhile on another thread
+                if(db == null)
+                    throw MakeProgrammingError("Cannot operate on a closed database.");
 
-                Sqlite3.sqlite3_interrupt(this.db);
+                Sqlite3.sqlite3_interrupt(db);
             }
 
             #endregion

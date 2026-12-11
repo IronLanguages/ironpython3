@@ -5,6 +5,7 @@
 // Copyright (c) Jeff Hardy 2010-2012.
 //
 
+using System;
 
 namespace IronPython.SQLite
 {
@@ -15,8 +16,17 @@ namespace IronPython.SQLite
             // SQLite prepares no statement for an empty one, e.g. only a comment: there is nothing to do
             if(statement == null)
                 return Sqlite3.SQLITE_DONE;
-            else
-                return Sqlite3.sqlite3_step(statement);
+
+            int rc = Sqlite3.sqlite3_step(statement, out Exception callbackException);
+
+            // like CPython, an aggregate without a step method raises its AttributeError
+            if(callbackException != null)
+            {
+                Sqlite3.sqlite3_reset(statement);
+                throw callbackException;
+            }
+
+            return rc;
         }
     }
 }

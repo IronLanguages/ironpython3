@@ -73,55 +73,75 @@ namespace IronPython.SQLite
 
         #region Handles
 
-        /// <summary>A database connection, closed when it is collected.</summary>
+        /// <summary>A database connection.</summary>
         /// <remarks>
-        /// SQLite is never called on the finalizer thread for a connection that is still in use:
+        /// Every native call holds a reference on the handle (see <see cref="Lease"/>), so closing the connection
+        /// on another thread waits for the calls in progress, and each statement holds a reference on its connection,
+        /// so the connection is closed only once all its statements are finalized.
+        ///
+        /// SQLite is never called on the finalizer thread for a connection that is still open:
         /// even with SQLITE_OPEN_FULLMUTEX, a call there would change the error code of the connection
         /// between a failed call on the owning thread and the reading of its error.
         /// So the statements that are collected are finalized by the connection, the next time it prepares one, or when it is closed.
+        ///
+        /// The callbacks are referenced from here, a managed object, and SQLite only gets weak handles to them,
+        /// so that a callback that references its connection does not keep it alive.
+        /// SQLite only calls them while a statement of the connection is prepared, stepped or finalized,
+        /// when the connection is reachable, or while the connection is released, when the handles still track it.
         /// </remarks>
-        internal sealed class sqlite3
+        internal sealed class sqlite3 : SafeHandle
         {
-            internal IntPtr handle;
-
-            // SQLite has no destructor for the data of these callbacks, so the connection keeps their handles
-            internal GCHandle progress, authorizer, trace;
-
             private readonly object sync = new object();
             private List<IntPtr> collectedStatements;
 
-            internal sqlite3(IntPtr handle) { this.handle = handle; }
+            private readonly HashSet<object> callbacks = new HashSet<object>(); // FunctionData and CollationData, compared by reference
+            private readonly Dictionary<long, object> aggregates = new Dictionary<long, object>();
+            private long lastAggregate;
 
-            ~sqlite3()
+            internal dxProgress progress;
+            internal dxAuthorizer authorizer;
+            internal dxTrace trace;
+
+            /// <summary>The user data of the hooks.</summary>
+            internal GCHandle self;
+
+            /// <summary>An exception raised by a callback, to raise once SQLite returns.</summary>
+            internal Exception callbackException;
+
+            /// <summary>Whether the connection is finalizing statements that were collected (or is closed): aggregates are then only released.</summary>
+            internal bool InCleanup => IsClosed || finalizingCollected;
+            private bool finalizingCollected;
+
+            internal sqlite3(IntPtr handle) : base(IntPtr.Zero, ownsHandle: true)
             {
-                // the connection is collected, so nothing else uses it; sqlite3_close_v2 defers the close
-                // until the statements that have not been collected yet are finalized
-                lock(sync)
-                {
-                    FinalizeCollectedStatements();
-                    IntPtr h = handle;
-                    handle = IntPtr.Zero;
-                    if(h != IntPtr.Zero)
-                        Native.close_v2(h);
-                }
-                FreeHooks();
+                SetHandle(handle);
+                self = GCHandle.Alloc(this, GCHandleType.WeakTrackResurrection);
             }
 
-            /// <summary>Called by the finalizer of a statement of this connection.</summary>
+            public override bool IsInvalid => handle == IntPtr.Zero;
+
+            protected override bool ReleaseHandle()
+            {
+                lock(sync)
+                {
+                    // every statement is finalized or queued, so this closes the connection at once
+                    // (it calls the destructors of the functions and collations)
+                    FinalizeCollectedStatements();
+                    Native.close_v2(handle);
+                }
+                self.Free();
+                return true;
+            }
+
+            /// <summary>Called when a statement of this connection is collected.</summary>
             internal void StatementCollected(IntPtr stmt)
             {
                 lock(sync)
                 {
-                    if(handle == IntPtr.Zero)
-                    {
-                        // the connection is closed, so nothing else uses it
-                        Native.finalize(stmt);
-                    }
+                    if(IsClosed)
+                        Native.finalize(stmt); // the connection is no longer used
                     else
-                    {
-                        collectedStatements ??= new List<IntPtr>();
-                        collectedStatements.Add(stmt);
-                    }
+                        (collectedStatements ??= new List<IntPtr>()).Add(stmt);
                 }
             }
 
@@ -132,49 +152,100 @@ namespace IronPython.SQLite
                 {
                     if(collectedStatements == null)
                         return;
-                    foreach(IntPtr stmt in collectedStatements)
-                        Native.finalize(stmt);
-                    collectedStatements = null;
+                    finalizingCollected = true;
+                    try
+                    {
+                        foreach(IntPtr stmt in collectedStatements)
+                            Native.finalize(stmt);
+                    }
+                    finally
+                    {
+                        finalizingCollected = false;
+                        collectedStatements = null;
+                    }
                 }
             }
 
-            internal void Close(out int rc)
+            internal void AddCallback(object data)
+            {
+                lock(sync)
+                    callbacks.Add(data);
+            }
+
+            internal void RemoveCallback(object data)
+            {
+                lock(sync)
+                    callbacks.Remove(data);
+            }
+
+            internal object GetAggregate(long id)
+            {
+                lock(sync)
+                    return aggregates.TryGetValue(id, out object state) ? state : null;
+            }
+
+            internal long AddAggregate(object state)
             {
                 lock(sync)
                 {
-                    FinalizeCollectedStatements();
-                    rc = Native.close_v2(handle);
-                    if(rc == SQLITE_OK)
-                        handle = IntPtr.Zero;
+                    aggregates[++lastAggregate] = state;
+                    return lastAggregate;
                 }
             }
 
-            internal void FreeHooks()
+            internal void RemoveAggregate(long id)
             {
-                if(progress.IsAllocated) progress.Free();
-                if(authorizer.IsAllocated) authorizer.Free();
-                if(trace.IsAllocated) trace.Free();
+                lock(sync)
+                    aggregates.Remove(id);
             }
         }
 
         /// <summary>A prepared statement, finalized when it is collected.</summary>
-        internal sealed class sqlite3_stmt
+        internal sealed class sqlite3_stmt : SafeHandle
         {
-            internal IntPtr handle;
-            private readonly sqlite3 db;
+            internal readonly sqlite3 db;
+            private bool finalizeNow;
+            private int finalizeResult;
 
-            internal sqlite3_stmt(sqlite3 db, IntPtr handle)
+            /// <remarks>
+            /// The statement holds a reference on its connection until it is finalized or queued for finalization;
+            /// the connection finalizes the queued statements, under the same lock, before it closes.
+            /// So sqlite3_close_v2 never leaves a zombie connection behind.
+            /// </remarks>
+            internal sqlite3_stmt(sqlite3 db, IntPtr handle) : base(IntPtr.Zero, ownsHandle: true)
             {
+                bool added = false;
+                try
+                {
+                    db.DangerousAddRef(ref added);
+                }
+                finally
+                {
+                    if(!added)
+                        Native.finalize(handle); // the connection has just been closed
+                }
                 this.db = db;
-                this.handle = handle;
+                SetHandle(handle);
             }
 
-            ~sqlite3_stmt()
+            public override bool IsInvalid => handle == IntPtr.Zero;
+
+            /// <summary>Finalizes the statement, once the calls in progress on other threads are done.</summary>
+            internal int FinalizeNow()
             {
-                IntPtr h = handle;
-                handle = IntPtr.Zero;
-                if(h != IntPtr.Zero)
-                    db.StatementCollected(h);
+                finalizeNow = true;
+                Dispose();
+                return finalizeResult;
+            }
+
+            protected override bool ReleaseHandle()
+            {
+                if(finalizeNow)
+                    finalizeResult = Native.finalize(handle);
+                else
+                    db.StatementCollected(handle);
+                db.DangerousRelease();
+                return true;
             }
         }
 
@@ -190,8 +261,34 @@ namespace IronPython.SQLite
             internal sqlite3_value(IntPtr handle) { this.handle = handle; }
         }
 
-        private static IntPtr H(sqlite3 db) => db?.handle ?? IntPtr.Zero;
-        private static IntPtr H(sqlite3_stmt stmt) => stmt?.handle ?? IntPtr.Zero;
+        /// <summary>
+        /// Holds a reference on a handle during a native call, so that it is not released meanwhile,
+        /// by another thread or by a finalizer. A null handle gives a null pointer.
+        /// </summary>
+        /// <remarks>
+        /// Only used as <c>using var l = new Lease(handle);</c>: a copy would release the reference twice,
+        /// and being a ref struct, it cannot be boxed, captured or stored in a field.
+        /// </remarks>
+        private readonly ref struct Lease
+        {
+            private readonly SafeHandle safeHandle;
+            public readonly IntPtr Handle;
+
+            public Lease(SafeHandle safeHandle)
+            {
+                this.safeHandle = null;
+                Handle = IntPtr.Zero;
+                if(safeHandle == null)
+                    return;
+
+                bool added = false;
+                safeHandle.DangerousAddRef(ref added); // throws ObjectDisposedException if the handle is closed
+                this.safeHandle = safeHandle;
+                Handle = safeHandle.DangerousGetHandle();
+            }
+
+            public void Dispose() => safeHandle?.DangerousRelease();
+        }
 
         #endregion
 
@@ -236,35 +333,75 @@ namespace IronPython.SQLite
             return rc;
         }
 
-        public static int sqlite3_close(sqlite3 db)
-        {
-            if(db == null || db.handle == IntPtr.Zero)
-                return SQLITE_OK;
+        /// <summary>Closes the connection, once its statements are finalized and the calls in progress are done.</summary>
+        public static void sqlite3_close(sqlite3 db) => db?.Dispose();
 
-            db.Close(out int rc);
-            if(rc == SQLITE_OK)
-            {
-                db.FreeHooks();
-                GC.SuppressFinalize(db);
-            }
-            return rc;
+        public static int sqlite3_errcode(sqlite3 db)
+        {
+            using var l = new Lease(db);
+            return Native.errcode(l.Handle);
         }
 
-        public static int sqlite3_errcode(sqlite3 db) => Native.errcode(H(db));
+        public static string sqlite3_errmsg(sqlite3 db)
+        {
+            using var l = new Lease(db);
+            return FromUtf8(Native.errmsg(l.Handle));
+        }
 
-        public static string sqlite3_errmsg(sqlite3 db) => FromUtf8(Native.errmsg(H(db)));
+        public static int sqlite3_busy_timeout(sqlite3 db, int ms)
+        {
+            using var l = new Lease(db);
+            return Native.busy_timeout(l.Handle, ms);
+        }
 
-        public static int sqlite3_busy_timeout(sqlite3 db, int ms) => Native.busy_timeout(H(db), ms);
+        public static int sqlite3_total_changes(sqlite3 db)
+        {
+            using var l = new Lease(db);
+            return Native.total_changes(l.Handle);
+        }
 
-        public static int sqlite3_total_changes(sqlite3 db) => Native.total_changes(H(db));
+        public static int sqlite3_changes(sqlite3 db)
+        {
+            using var l = new Lease(db);
+            return Native.changes(l.Handle);
+        }
 
-        public static int sqlite3_changes(sqlite3 db) => Native.changes(H(db));
+        public static long sqlite3_last_insert_rowid(sqlite3 db)
+        {
+            using var l = new Lease(db);
+            return Native.last_insert_rowid(l.Handle);
+        }
 
-        public static long sqlite3_last_insert_rowid(sqlite3 db) => Native.last_insert_rowid(H(db));
+        public static int sqlite3_get_autocommit(sqlite3 db)
+        {
+            using var l = new Lease(db);
+            return Native.get_autocommit(l.Handle);
+        }
 
-        public static int sqlite3_get_autocommit(sqlite3 db) => Native.get_autocommit(H(db));
-
-        public static void sqlite3_interrupt(sqlite3 db) => Native.interrupt(H(db));
+        /// <summary>Interrupts the query in progress, usually from another thread; a closed connection is ignored.</summary>
+        public static void sqlite3_interrupt(sqlite3 db)
+        {
+            // the lease keeps the connection open during the call, without waiting for the query
+            bool added = false;
+            try
+            {
+                db?.DangerousAddRef(ref added);
+            }
+            catch(ObjectDisposedException)
+            {
+                return;
+            }
+            try
+            {
+                if(added)
+                    Native.interrupt(db.DangerousGetHandle());
+            }
+            finally
+            {
+                if(added)
+                    db.DangerousRelease();
+            }
+        }
 
         /// <summary>Whether a NUL-terminated UTF-8 script, from the given offset, ends with a complete statement.</summary>
         public static int sqlite3_complete(byte[] sql, int offset)
@@ -290,13 +427,14 @@ namespace IronPython.SQLite
         /// </summary>
         public static int sqlite3_prepare(sqlite3 db, byte[] sql, int offset, ref sqlite3_stmt stmt, out int tailOffset)
         {
+            using var l = new Lease(db);
             db?.FinalizeCollectedStatements();
 
             IntPtr handle, tail;
             int rc;
             fixed(byte* p = sql)
             {
-                rc = Native.prepare_v2(H(db), p + offset, sql.Length - offset, out handle, out tail);
+                rc = Native.prepare_v2(l.Handle, p + offset, sql.Length - offset, out handle, out tail);
                 tailOffset = tail == IntPtr.Zero ? sql.Length - 1 : (int)((byte*)tail - p);
             }
 
@@ -306,75 +444,152 @@ namespace IronPython.SQLite
         }
 
         public static int sqlite3_finalize(sqlite3_stmt stmt)
-        {
-            if(stmt == null || stmt.handle == IntPtr.Zero)
-                return SQLITE_OK;
+            => stmt == null || stmt.IsClosed ? SQLITE_OK : stmt.FinalizeNow();
 
-            int rc = Native.finalize(stmt.handle);
-            stmt.handle = IntPtr.Zero;
-            GC.SuppressFinalize(stmt);
-            return rc;
+        /// <summary>
+        /// Steps the statement. An exception that a callback raised meanwhile is returned in <paramref name="callbackException"/>;
+        /// it is kept per connection, and nested steps (a callback that runs a query) do not lose it.
+        /// </summary>
+        public static int sqlite3_step(sqlite3_stmt stmt, out Exception callbackException)
+        {
+            if(stmt == null)
+            {
+                callbackException = null;
+                return SQLITE_MISUSE;
+            }
+
+            using var l = new Lease(stmt);
+            Exception outer = stmt.db.callbackException;
+            stmt.db.callbackException = null;
+            try
+            {
+                return Native.step(l.Handle);
+            }
+            finally
+            {
+                callbackException = stmt.db.callbackException;
+                stmt.db.callbackException = outer;
+            }
         }
 
-        public static int sqlite3_step(sqlite3_stmt stmt) => Native.step(H(stmt));
+        public static int sqlite3_reset(sqlite3_stmt stmt)
+        {
+            using var l = new Lease(stmt);
+            return Native.reset(l.Handle);
+        }
 
-        public static int sqlite3_reset(sqlite3_stmt stmt) => Native.reset(H(stmt));
+        public static int sqlite3_clear_bindings(sqlite3_stmt stmt)
+        {
+            using var l = new Lease(stmt);
+            return Native.clear_bindings(l.Handle);
+        }
 
-        public static int sqlite3_clear_bindings(sqlite3_stmt stmt) => Native.clear_bindings(H(stmt));
+        public static int sqlite3_bind_parameter_count(sqlite3_stmt stmt)
+        {
+            using var l = new Lease(stmt);
+            return Native.bind_parameter_count(l.Handle);
+        }
 
-        public static int sqlite3_bind_parameter_count(sqlite3_stmt stmt) => Native.bind_parameter_count(H(stmt));
+        public static string sqlite3_bind_parameter_name(sqlite3_stmt stmt, int index)
+        {
+            using var l = new Lease(stmt);
+            return FromUtf8(Native.bind_parameter_name(l.Handle, index));
+        }
 
-        public static string sqlite3_bind_parameter_name(sqlite3_stmt stmt, int index) => FromUtf8(Native.bind_parameter_name(H(stmt), index));
+        public static int sqlite3_bind_null(sqlite3_stmt stmt, int index)
+        {
+            using var l = new Lease(stmt);
+            return Native.bind_null(l.Handle, index);
+        }
 
-        public static int sqlite3_bind_null(sqlite3_stmt stmt, int index) => Native.bind_null(H(stmt), index);
+        public static int sqlite3_bind_int64(sqlite3_stmt stmt, int index, long value)
+        {
+            using var l = new Lease(stmt);
+            return Native.bind_int64(l.Handle, index, value);
+        }
 
-        public static int sqlite3_bind_int64(sqlite3_stmt stmt, int index, long value) => Native.bind_int64(H(stmt), index, value);
-
-        public static int sqlite3_bind_double(sqlite3_stmt stmt, int index, double value) => Native.bind_double(H(stmt), index, value);
+        public static int sqlite3_bind_double(sqlite3_stmt stmt, int index, double value)
+        {
+            using var l = new Lease(stmt);
+            return Native.bind_double(l.Handle, index, value);
+        }
 
         public static int sqlite3_bind_text(sqlite3_stmt stmt, int index, string value)
         {
             byte[] bytes = ToUtf8z(value); // never empty, so that the pointer is never NULL
+            using var l = new Lease(stmt);
             fixed(byte* p = bytes)
-                return Native.bind_text(H(stmt), index, p, bytes.Length - 1, SQLITE_TRANSIENT);
+                return Native.bind_text(l.Handle, index, p, bytes.Length - 1, SQLITE_TRANSIENT);
         }
 
         public static int sqlite3_bind_blob(sqlite3_stmt stmt, int index, ReadOnlySpan<byte> value)
         {
+            using var l = new Lease(stmt);
+
             // a NULL pointer would bind NULL rather than an empty blob
             if(value.Length == 0)
-                return Native.bind_zeroblob(H(stmt), index, 0);
+                return Native.bind_zeroblob(l.Handle, index, 0);
 
             fixed(byte* p = value)
-                return Native.bind_blob(H(stmt), index, p, value.Length, SQLITE_TRANSIENT);
+                return Native.bind_blob(l.Handle, index, p, value.Length, SQLITE_TRANSIENT);
         }
 
-        public static int sqlite3_column_count(sqlite3_stmt stmt) => Native.column_count(H(stmt));
+        public static int sqlite3_column_count(sqlite3_stmt stmt)
+        {
+            using var l = new Lease(stmt);
+            return Native.column_count(l.Handle);
+        }
 
-        public static int sqlite3_data_count(sqlite3_stmt stmt) => Native.data_count(H(stmt));
+        public static int sqlite3_data_count(sqlite3_stmt stmt)
+        {
+            using var l = new Lease(stmt);
+            return Native.data_count(l.Handle);
+        }
 
-        public static string sqlite3_column_name(sqlite3_stmt stmt, int index) => FromUtf8(Native.column_name(H(stmt), index));
+        public static string sqlite3_column_name(sqlite3_stmt stmt, int index)
+        {
+            using var l = new Lease(stmt);
+            return FromUtf8(Native.column_name(l.Handle, index));
+        }
 
-        public static string sqlite3_column_decltype(sqlite3_stmt stmt, int index) => FromUtf8(Native.column_decltype(H(stmt), index));
+        public static string sqlite3_column_decltype(sqlite3_stmt stmt, int index)
+        {
+            using var l = new Lease(stmt);
+            return FromUtf8(Native.column_decltype(l.Handle, index));
+        }
 
-        public static int sqlite3_column_type(sqlite3_stmt stmt, int index) => Native.column_type(H(stmt), index);
+        public static int sqlite3_column_type(sqlite3_stmt stmt, int index)
+        {
+            using var l = new Lease(stmt);
+            return Native.column_type(l.Handle, index);
+        }
 
-        public static long sqlite3_column_int64(sqlite3_stmt stmt, int index) => Native.column_int64(H(stmt), index);
+        public static long sqlite3_column_int64(sqlite3_stmt stmt, int index)
+        {
+            using var l = new Lease(stmt);
+            return Native.column_int64(l.Handle, index);
+        }
 
-        public static double sqlite3_column_double(sqlite3_stmt stmt, int index) => Native.column_double(H(stmt), index);
+        public static double sqlite3_column_double(sqlite3_stmt stmt, int index)
+        {
+            using var l = new Lease(stmt);
+            return Native.column_double(l.Handle, index);
+        }
 
         public static string sqlite3_column_text(sqlite3_stmt stmt, int index)
         {
+            using var l = new Lease(stmt);
             // the pointer has to be fetched before the length, see https://sqlite.org/c3ref/column_blob.html
-            IntPtr p = Native.column_text(H(stmt), index);
-            return p == IntPtr.Zero ? null : utf8.GetString((byte*)p, Native.column_bytes(H(stmt), index));
+            IntPtr p = Native.column_text(l.Handle, index);
+            return p == IntPtr.Zero ? null : utf8.GetString((byte*)p, Native.column_bytes(l.Handle, index));
         }
 
         /// <summary>The value as bytes (UTF-8 for text), or null for NULL and empty values.</summary>
         public static byte[] sqlite3_column_blob(sqlite3_stmt stmt, int index)
         {
-            IntPtr p = Native.column_blob(H(stmt), index);
-            return p == IntPtr.Zero ? null : ToArray(p, Native.column_bytes(H(stmt), index));
+            using var l = new Lease(stmt);
+            IntPtr p = Native.column_blob(l.Handle, index);
+            return p == IntPtr.Zero ? null : ToArray(p, Native.column_bytes(l.Handle, index));
         }
 
         #endregion
@@ -403,11 +618,20 @@ namespace IronPython.SQLite
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void xTrace(IntPtr data, IntPtr sql);
 
+        /// <summary>The user data of a function or an aggregate, referenced by its connection, given to SQLite as a weak handle.</summary>
         private sealed class FunctionData
         {
+            public sqlite3 Connection;
             public object UserData;
             public dxFunc Func, Step;
             public dxFinal Final;
+        }
+
+        /// <summary>The user data of a collation, referenced by its connection, given to SQLite as a weak handle.</summary>
+        private sealed class CollationData
+        {
+            public sqlite3 Connection;
+            public dxCompare Compare;
         }
 
         // the native callbacks dispatch to the managed delegate stored in the callback's user data (a GCHandle);
@@ -430,45 +654,62 @@ namespace IronPython.SQLite
         private static readonly IntPtr authorizerPtr = Marshal.GetFunctionPointerForDelegate(authorizerCallback);
         private static readonly IntPtr tracePtr = Marshal.GetFunctionPointerForDelegate(traceCallback);
 
+        /// <summary>A weak handle that still gives its target while the target is finalized.</summary>
+        private static IntPtr WeakHandle(object target) => GCHandle.ToIntPtr(GCHandle.Alloc(target, GCHandleType.WeakTrackResurrection));
+
+        private static object Target(IntPtr handle) => handle == IntPtr.Zero ? null : GCHandle.FromIntPtr(handle).Target;
+
         /// <summary>
         /// Registers a scalar function (<paramref name="func"/>) or an aggregate (<paramref name="step"/> and <paramref name="final"/>).
         /// The callbacks must not throw.
         /// </summary>
         public static int sqlite3_create_function(sqlite3 db, string name, int nArg, object userData, dxFunc func, dxFunc step, dxFinal final)
         {
-            var data = new FunctionData { UserData = userData, Func = func, Step = step, Final = final };
-            IntPtr handle = GCHandle.ToIntPtr(GCHandle.Alloc(data));
+            var data = new FunctionData { Connection = db, UserData = userData, Func = func, Step = step, Final = final };
+            using var l = new Lease(db);
+            db.AddCallback(data);
 
             // SQLite calls xDestroy when the function is replaced, deleted or the connection closed,
             // and also when the registration fails
             fixed(byte* p = ToUtf8z(name))
-                return Native.create_function_v2(H(db), p, nArg, SQLITE_UTF8, handle,
+                return Native.create_function_v2(l.Handle, p, nArg, SQLITE_UTF8, WeakHandle(data),
                     func != null ? funcPtr : IntPtr.Zero,
                     step != null ? stepPtr : IntPtr.Zero,
                     final != null ? finalPtr : IntPtr.Zero,
                     destroyPtr);
         }
 
-        public static object sqlite3_user_data(sqlite3_context ctx)
-            => ((FunctionData)GCHandle.FromIntPtr(Native.user_data(ctx.handle)).Target).UserData;
+        private static FunctionData GetFunctionData(IntPtr ctx) => (FunctionData)Target(Native.user_data(ctx));
+
+        public static object sqlite3_user_data(sqlite3_context ctx) => GetFunctionData(ctx.handle)?.UserData;
+
+        /// <summary>Records an exception of a callback, which the step of the statement will raise.</summary>
+        public static void SetCallbackException(sqlite3_context ctx, Exception e)
+        {
+            FunctionData data = GetFunctionData(ctx.handle);
+            if(data != null)
+                data.Connection.callbackException = e;
+        }
 
         /// <summary>The object stored for the current aggregate group, or null.</summary>
         public static object GetAggregateState(sqlite3_context ctx)
         {
-            IntPtr* slot = (IntPtr*)Native.aggregate_context(ctx.handle, 0);
-            return slot == null || *slot == IntPtr.Zero ? null : GCHandle.FromIntPtr(*slot).Target;
+            long* slot = (long*)Native.aggregate_context(ctx.handle, 0);
+            return slot == null || *slot == 0 ? null : GetFunctionData(ctx.handle)?.Connection.GetAggregate(*slot);
         }
 
         /// <summary>Stores an object for the current aggregate group, released after the final callback.</summary>
+        /// <remarks>The connection keeps it, rather than a strong GCHandle, so that it does not keep the connection alive.</remarks>
         public static bool SetAggregateState(sqlite3_context ctx, object state)
         {
-            IntPtr* slot = (IntPtr*)Native.aggregate_context(ctx.handle, IntPtr.Size);
-            if(slot == null)
+            FunctionData data = GetFunctionData(ctx.handle);
+            long* slot = (long*)Native.aggregate_context(ctx.handle, sizeof(long));
+            if(data == null || slot == null)
                 return false;
 
-            if(*slot != IntPtr.Zero)
-                GCHandle.FromIntPtr(*slot).Free();
-            *slot = GCHandle.ToIntPtr(GCHandle.Alloc(state));
+            if(*slot != 0)
+                data.Connection.RemoveAggregate(*slot);
+            *slot = data.Connection.AddAggregate(state);
             return true;
         }
 
@@ -480,7 +721,8 @@ namespace IronPython.SQLite
             return values;
         }
 
-        private static FunctionData GetFunctionData(IntPtr ctx) => (FunctionData)GCHandle.FromIntPtr(Native.user_data(ctx)).Target;
+        // A dead weak handle while SQLite runs a callback would break the invariant described in the remarks of sqlite3:
+        // the callbacks then fail (an error, a denied access, an aborted query) rather than give a wrong result.
 
         private static void OnFunc(IntPtr ctx, int argc, IntPtr argv)
         {
@@ -496,23 +738,44 @@ namespace IronPython.SQLite
 
         private static void OnFinal(IntPtr ctx)
         {
-            try { GetFunctionData(ctx).Final(new sqlite3_context(ctx)); }
-            catch(Exception) { ResultError(ctx, "user-defined aggregate's 'finalize' method raised error"); }
+            FunctionData data = GetFunctionData(ctx);
+            try
+            {
+                // SQLite also calls it for an aggregate whose query was aborted, when its statement is reset or finalized;
+                // for a statement that was collected, or once the connection is closed (e.g. on the finalizer thread),
+                // the state of the aggregate is only released, and no Python code is run
+                if(data == null)
+                    ResultError(ctx, "user-defined aggregate is no longer registered"); // see the remarks of sqlite3
+                else if(!data.Connection.InCleanup)
+                    data.Final(new sqlite3_context(ctx));
+            }
+            catch(Exception)
+            {
+                ResultError(ctx, "user-defined aggregate's 'finalize' method raised error");
+            }
             finally
             {
-                IntPtr* slot = (IntPtr*)Native.aggregate_context(ctx, 0);
-                if(slot != null && *slot != IntPtr.Zero)
+                long* slot = (long*)Native.aggregate_context(ctx, 0);
+                if(slot != null && *slot != 0)
                 {
-                    GCHandle.FromIntPtr(*slot).Free();
-                    *slot = IntPtr.Zero;
+                    data?.Connection.RemoveAggregate(*slot);
+                    *slot = 0;
                 }
             }
         }
 
         private static void OnDestroy(IntPtr data)
         {
-            if(data != IntPtr.Zero)
-                GCHandle.FromIntPtr(data).Free();
+            if(data == IntPtr.Zero)
+                return;
+
+            GCHandle handle = GCHandle.FromIntPtr(data);
+            switch(handle.Target)
+            {
+                case FunctionData f: f.Connection.RemoveCallback(f); break;
+                case CollationData c: c.Connection.RemoveCallback(c); break;
+            }
+            handle.Free();
         }
 
         private static void ResultError(IntPtr ctx, string message)
@@ -527,56 +790,60 @@ namespace IronPython.SQLite
 
         public static int sqlite3_create_collation(sqlite3 db, string name, dxCompare compare)
         {
-            IntPtr handle = compare == null ? IntPtr.Zero : GCHandle.ToIntPtr(GCHandle.Alloc(compare));
+            CollationData data = compare == null ? null : new CollationData { Connection = db, Compare = compare };
+            IntPtr handle = data == null ? IntPtr.Zero : WeakHandle(data);
+            using var l = new Lease(db);
+            if(data != null)
+                db.AddCallback(data);
+
             fixed(byte* p = ToUtf8z(name))
             {
-                int rc = Native.create_collation_v2(H(db), p, SQLITE_UTF8, handle,
-                    compare == null ? IntPtr.Zero : comparePtr,
-                    compare == null ? IntPtr.Zero : destroyPtr);
+                int rc = Native.create_collation_v2(l.Handle, p, SQLITE_UTF8, handle,
+                    data == null ? IntPtr.Zero : comparePtr,
+                    data == null ? IntPtr.Zero : destroyPtr);
                 // unlike for functions, SQLite does not call xDestroy when the registration fails
-                if(rc != SQLITE_OK && handle != IntPtr.Zero)
-                    GCHandle.FromIntPtr(handle).Free();
+                if(rc != SQLITE_OK && data != null)
+                    OnDestroy(handle);
                 return rc;
             }
         }
 
         private static int OnCompare(IntPtr data, int lenA, IntPtr a, int lenB, IntPtr b)
         {
-            var compare = (dxCompare)GCHandle.FromIntPtr(data).Target;
-            try { return compare(utf8.GetString((byte*)a, lenA), utf8.GetString((byte*)b, lenB)); }
+            // a collation cannot report an error: like CPython, a failing one compares equal
+            try { return ((CollationData)Target(data)).Compare(utf8.GetString((byte*)a, lenA), utf8.GetString((byte*)b, lenB)); }
             catch(Exception) { return 0; }
         }
 
+        // the hooks get the connection, through a weak handle, and call the delegate it references
+
         public static void sqlite3_progress_handler(sqlite3 db, int n, dxProgress handler)
         {
-            // the old handle is freed only after SQLite has stopped using it
-            GCHandle old = db.progress;
-            db.progress = handler == null ? default : GCHandle.Alloc(handler);
-            Native.progress_handler(H(db), n, handler == null ? IntPtr.Zero : progressPtr, handler == null ? IntPtr.Zero : GCHandle.ToIntPtr(db.progress));
-            if(old.IsAllocated)
-                old.Free();
+            using var l = new Lease(db);
+            db.progress = handler;
+            Native.progress_handler(l.Handle, n, handler == null ? IntPtr.Zero : progressPtr, handler == null ? IntPtr.Zero : GCHandle.ToIntPtr(db.self));
         }
 
         private static int OnProgress(IntPtr data)
         {
-            try { return ((dxProgress)GCHandle.FromIntPtr(data).Target)(); }
+            try { return ((sqlite3)Target(data)).progress(); }
             catch(Exception) { return 1; } // abort the query
         }
 
         public static int sqlite3_set_authorizer(sqlite3 db, dxAuthorizer authorizer)
         {
-            GCHandle old = db.authorizer;
-            db.authorizer = authorizer == null ? default : GCHandle.Alloc(authorizer);
-            int rc = Native.set_authorizer(H(db), authorizer == null ? IntPtr.Zero : authorizerPtr, authorizer == null ? IntPtr.Zero : GCHandle.ToIntPtr(db.authorizer));
-            if(old.IsAllocated)
-                old.Free();
-            return rc;
+            using var l = new Lease(db);
+            db.authorizer = authorizer;
+            return Native.set_authorizer(l.Handle, authorizer == null ? IntPtr.Zero : authorizerPtr, authorizer == null ? IntPtr.Zero : GCHandle.ToIntPtr(db.self));
         }
 
         private static int OnAuthorizer(IntPtr data, int action, IntPtr arg1, IntPtr arg2, IntPtr dbName, IntPtr triggerName)
         {
             const int SQLITE_DENY = 1;
-            try { return ((dxAuthorizer)GCHandle.FromIntPtr(data).Target)(action, FromUtf8(arg1), FromUtf8(arg2), FromUtf8(dbName), FromUtf8(triggerName)); }
+            try
+            {
+                return ((sqlite3)Target(data)).authorizer(action, FromUtf8(arg1), FromUtf8(arg2), FromUtf8(dbName), FromUtf8(triggerName));
+            }
             catch(Exception) { return SQLITE_DENY; }
         }
 
@@ -584,16 +851,14 @@ namespace IronPython.SQLite
 
         public static void sqlite3_trace(sqlite3 db, dxTrace trace)
         {
-            GCHandle old = db.trace;
-            db.trace = trace == null ? default : GCHandle.Alloc(trace);
-            Native.trace(H(db), trace == null ? IntPtr.Zero : tracePtr, trace == null ? IntPtr.Zero : GCHandle.ToIntPtr(db.trace));
-            if(old.IsAllocated)
-                old.Free();
+            using var l = new Lease(db);
+            db.trace = trace;
+            Native.trace(l.Handle, trace == null ? IntPtr.Zero : tracePtr, trace == null ? IntPtr.Zero : GCHandle.ToIntPtr(db.self));
         }
 
         private static void OnTrace(IntPtr data, IntPtr sql)
         {
-            try { ((dxTrace)GCHandle.FromIntPtr(data).Target)(FromUtf8(sql)); }
+            try { ((sqlite3)Target(data)).trace(FromUtf8(sql)); }
             catch(Exception) { }
         }
 

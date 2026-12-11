@@ -2,10 +2,20 @@
 # The .NET Foundation licenses this file to you under the Apache 2.0 License.
 # See the LICENSE file in the project root for more information.
 
+import os
 import sqlite3
+import threading
 import unittest
 
-from iptest import run_test
+from iptest import is_cli, run_test
+
+if is_cli:
+    from System import GC, WeakReference
+
+def collect():
+    for _ in range(3):
+        GC.Collect()
+        GC.WaitForPendingFinalizers()
 
 class Point:
     def __init__(self, x, y):
@@ -139,5 +149,118 @@ class Sqlite3Test(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.OperationalError, "too many terms in compound SELECT"):
             con.execute(sql)
         con.close()
+
+@unittest.skipUnless(is_cli, "uses the .NET garbage collector")
+class Sqlite3LifetimeTest(unittest.TestCase):
+    """The native handles and the callbacks of connections that are not closed."""
+
+    def setUp(self):
+        self.path = "test_sqlite3_lifetime_%d.db" % os.getpid()
+        con = sqlite3.connect(self.path)
+        con.executescript("CREATE TABLE t (x); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2); INSERT INTO t VALUES (3);")
+        con.close()
+
+    def tearDown(self):
+        collect()
+        os.remove(self.path)
+
+    def assertCollected(self, register):
+        def make():
+            con = sqlite3.connect(self.path)
+            register(con)
+            return WeakReference(con)
+        ref = make()
+        collect()
+        self.assertFalse(ref.IsAlive)
+        # the native connection is closed too: another one can lock the database
+        con = sqlite3.connect(self.path, isolation_level=None, timeout=0)
+        con.execute("BEGIN EXCLUSIVE")
+        con.execute("ROLLBACK")
+        con.close()
+
+    def test_callbacks_referencing_their_connection(self):
+        class Sum:
+            def __init__(self):
+                self.total = 0
+            def step(self, x):
+                self.total += x
+            def finalize(self):
+                return self.total
+        self.assertCollected(lambda con: con.create_function("f", 0, lambda: con.total_changes))
+        self.assertCollected(lambda con: con.create_aggregate("agg", 1, type("Agg", (Sum,), {"con": con})))
+        self.assertCollected(lambda con: con.create_collation("coll", lambda a, b: con.total_changes))
+        self.assertCollected(lambda con: con.set_progress_handler(lambda: con.total_changes and 0, 100))
+        self.assertCollected(lambda con: con.set_authorizer(lambda *args: con.total_changes and 0))
+        self.assertCollected(lambda con: con.set_trace_callback(lambda sql: con.total_changes))
+
+    def test_abandoned_cursor(self):
+        self.assertCollected(lambda con: con.execute("SELECT x FROM t").fetchone())
+
+    def test_abandoned_aggregate(self):
+        finalize_threads = []
+        class Agg:
+            def __init__(self):
+                self.con = con_ref[0] # the instance references its connection
+            def step(self, x):
+                pass
+            def finalize(self):
+                finalize_threads.append(threading.current_thread())
+                return 0
+        con_ref = []
+        def register(con):
+            con_ref.append(con)
+            con.create_aggregate("agg", 1, Agg)
+            # a partially consumed query, with groups still being aggregated
+            con.execute("SELECT agg(x) FROM t GROUP BY x").fetchone()
+            con_ref.pop()
+        self.assertCollected(register)
+        # finalize ran for the groups that were computed (the cursor reads one row ahead), never on another thread
+        self.assertTrue(finalize_threads)
+        self.assertEqual(set(finalize_threads), {threading.current_thread()})
+
+class Sqlite3CallbackTest(unittest.TestCase):
+    def test_nested_query_error(self):
+        # an error raised in a nested query does not leak into the outer one
+        con = sqlite3.connect(":memory:")
+        class NoStep:
+            def finalize(self):
+                return 0
+        con.create_aggregate("nostep", 1, NoStep)
+        def inner():
+            with self.assertRaises(AttributeError):
+                con.execute("SELECT nostep(1)")
+            return 42
+        con.create_function("inner", 0, inner)
+        self.assertEqual(con.execute("SELECT inner()").fetchone(), (42,))
+        self.assertEqual(con.execute("SELECT 1").fetchone(), (1,))
+        con.close()
+
+    def test_interrupt_after_close(self):
+        con = sqlite3.connect(":memory:")
+        con.close()
+        with self.assertRaises(sqlite3.ProgrammingError):
+            con.interrupt()
+
+    def test_close_during_query(self):
+        # with check_same_thread=False, closing while another thread runs a query must not crash
+        con = sqlite3.connect(":memory:", check_same_thread=False)
+        started = threading.Event()
+        def slow():
+            started.set()
+            return 1
+        con.create_function("slow", 0, slow)
+        errors = []
+        def query():
+            try:
+                for row in con.execute("WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + slow() FROM c WHERE i < 1000000) SELECT i FROM c"):
+                    pass
+            except Exception as e:
+                errors.append(e)
+        t = threading.Thread(target=query)
+        t.start()
+        started.wait()
+        con.close()
+        t.join()
+        self.assertEqual(len(errors), 1) # the query cannot go on, but how it fails does not matter
 
 run_test(__name__)

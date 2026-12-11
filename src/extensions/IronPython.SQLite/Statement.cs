@@ -221,20 +221,16 @@ namespace IronPython.SQLite
 
         public int RawStep()
         {
-            PythonSQLite.callbackException = null;
-            int rc = Util.Step(st);
-
-            // like CPython, an aggregate without a step method raises its AttributeError
-            Exception pending = PythonSQLite.callbackException;
-            if(pending != null)
+            try
             {
-                PythonSQLite.callbackException = null;
-                Sqlite3.sqlite3_reset(st);
-                this.in_use = false;
-                throw pending;
+                return Util.Step(st);
             }
-
-            return rc;
+            catch(Exception)
+            {
+                // a callback raised an exception, and the statement has been reset
+                this.in_use = false;
+                throw;
+            }
         }
 
         public int SqliteFinalize()

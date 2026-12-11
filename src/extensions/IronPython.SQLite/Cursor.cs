@@ -10,16 +10,15 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.RegularExpressions;
-using Community.CsharpSqlite;
 using IronPython.Runtime;
 using IronPython.Runtime.Exceptions;
 using IronPython.Runtime.Operations;
 using Microsoft.Scripting.Runtime;
 using Microsoft.Scripting.Utils;
 
-using sqlite3_stmt = Community.CsharpSqlite.Sqlite3.Vdbe;
+using sqlite3_stmt = IronPython.SQLite.Sqlite3.sqlite3_stmt;
+
 
 namespace IronPython.SQLite
 {
@@ -71,12 +70,6 @@ namespace IronPython.SQLite
 
                 if(this.connection != null)
                     this.connection.checkThread();
-            }
-
-            ~Cursor()
-            {
-                if(this.statement != null)
-                    this.statement.Reset();
             }
 
             [Documentation("Closes the cursor.")]
@@ -219,11 +212,12 @@ namespace IronPython.SQLite
                     if(!buildRowCastMap())
                         throw MakeOperationalError("Error while building row_cast_map");
 
-                    if(rc == Sqlite3.SQLITE_ROW || (rc == Sqlite3.SQLITE_DONE && this.statement.StatementType == StatementType.Select))
+                    // like CPython 3.6, any statement that returns columns has a description, e.g. WITH ... SELECT
+                    int numcols = Sqlite3.sqlite3_column_count(this.statement.st);
+                    if(numcols > 0)
                     {
                         if(this.description == null)
                         {
-                            int numcols = Sqlite3.sqlite3_column_count(this.statement.st);
                             object[] new_description = new object[numcols];
 
                             for(int i = 0; i < numcols; ++i)
@@ -316,9 +310,7 @@ namespace IronPython.SQLite
                     if(converter != null)
                     {
                         // converters get the raw bytes, which are UTF-8 for text values
-                        byte[] val = Sqlite3.sqlite3_column_type(this.statement.st, i) == Sqlite3.SQLITE_TEXT
-                            ? Encoding.UTF8.GetBytes(Sqlite3.sqlite3_column_text(this.statement.st, i))
-                            : Sqlite3.sqlite3_column_blob(this.statement.st, i);
+                        byte[] val = Sqlite3.sqlite3_column_blob(this.statement.st, i);
 
                         // like CPython, NULL and empty values are not converted
                         if(val == null || val.Length == 0)
@@ -376,20 +368,18 @@ namespace IronPython.SQLite
 
                 this.connection.commit();
 
-                sqlite3_stmt statement = null;
-                string script = operation;
+                // the script is kept in UTF-8, the offsets that SQLite returns being in bytes
+                byte[] script = Sqlite3.ToUtf8z(operation);
+                int offset = 0;
                 bool statement_completed = false;
                 while(true)
                 {
-                    if(Sqlite3.sqlite3_complete(operation) == 0)
+                    if(Sqlite3.sqlite3_complete(script, offset) == 0)
                         break;
                     statement_completed = true;
 
-                    int rc = Sqlite3.sqlite3_prepare(this.connection.db,
-                                                     operation,
-                                                     -1,
-                                                     ref statement,
-                                                     ref script);
+                    sqlite3_stmt statement = null;
+                    int rc = Sqlite3.sqlite3_prepare(this.connection.db, script, offset, ref statement, out offset);
 
                     if(rc != Sqlite3.SQLITE_OK)
                         throw GetSqliteError(this.connection.db, null);
@@ -397,7 +387,7 @@ namespace IronPython.SQLite
                     /* execute statement, and ignore results of SELECT statements */
                     rc = Sqlite3.SQLITE_ROW;
                     while(rc == Sqlite3.SQLITE_ROW)
-                        rc = Sqlite3.sqlite3_step(statement);
+                        rc = Util.Step(statement);
 
                     if(rc != Sqlite3.SQLITE_DONE)
                     {
@@ -408,6 +398,9 @@ namespace IronPython.SQLite
                     rc = Sqlite3.sqlite3_finalize(statement);
                     if(rc != Sqlite3.SQLITE_OK)
                         throw GetSqliteError(this.connection.db, null);
+
+                    if(script[offset] == 0)
+                        break;
                 }
 
                 if(!statement_completed)

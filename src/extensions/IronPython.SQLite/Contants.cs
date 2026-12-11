@@ -5,7 +5,6 @@
 // Copyright (c) Jeff Hardy 2010-2012.
 //
 
-using Community.CsharpSqlite;
 
 namespace IronPython.SQLite
 {

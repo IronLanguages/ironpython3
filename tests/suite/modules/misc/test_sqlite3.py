@@ -165,11 +165,17 @@ class Sqlite3LifetimeTest(unittest.TestCase):
         os.remove(self.path)
 
     def assertCollected(self, register):
+        refs = []
         def make():
             con = sqlite3.connect(self.path)
             register(con)
-            return WeakReference(con)
-        ref = make()
+            refs.append(WeakReference(con))
+        # in a thread that has ended, so that no stale reference remains on a stack
+        # that Mono's garbage collector would scan conservatively
+        t = threading.Thread(target=make)
+        t.start()
+        t.join()
+        ref = refs.pop()
         collect()
         self.assertFalse(ref.IsAlive)
         # the native connection is closed too: another one can lock the database
@@ -207,16 +213,19 @@ class Sqlite3LifetimeTest(unittest.TestCase):
                 finalize_threads.append(threading.current_thread())
                 return 0
         con_ref = []
+        query_threads = []
         def register(con):
+            query_threads.append(threading.current_thread())
             con_ref.append(con)
             con.create_aggregate("agg", 1, Agg)
             # a partially consumed query, with groups still being aggregated
             con.execute("SELECT agg(x) FROM t GROUP BY x").fetchone()
             con_ref.pop()
         self.assertCollected(register)
-        # finalize ran for the groups that were computed (the cursor reads one row ahead), never on another thread
+        # finalize ran for the groups that were computed (the cursor reads one row ahead),
+        # on the thread that ran the query, never on the finalizer thread
         self.assertTrue(finalize_threads)
-        self.assertEqual(set(finalize_threads), {threading.current_thread()})
+        self.assertEqual(set(finalize_threads), set(query_threads))
 
 class Sqlite3CallbackTest(unittest.TestCase):
     def test_nested_query_error(self):

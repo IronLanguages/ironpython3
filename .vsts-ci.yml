@@ -86,10 +86,6 @@ jobs:
           osName: Linux
           imageName: ubuntu-latest
           framework: net8.0
-        macos_net462:
-          osName: macOS
-          imageName: macOS-latest
-          framework: net462
         macos_net8_0:
           osName: macOS
           imageName: macOS-latest
@@ -145,14 +141,13 @@ jobs:
         condition: eq(variables.framework, 'net8.0')
 
       # Setup Mono (the runner images no longer include it)
+      # No macOS net462 job: Azure's macOS agents are currently Intel, which Homebrew no longer supports, so it builds mono from source.
       - bash: |
-          if [ "$(osName)" = Linux ]; then
-            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-            echo "##vso[task.prependpath]$HOMEBREW_PREFIX/bin"
-          fi
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          echo "##vso[task.prependpath]$HOMEBREW_PREFIX/bin"
           brew install mono
         displayName: Install Mono
-        condition: and(ne(variables.osName, 'Windows'), eq(variables.framework, 'net462'))
+        condition: and(eq(variables.osName, 'Linux'), eq(variables.framework, 'net462'))
         timeoutInMinutes: 10
 
       # Build & Test

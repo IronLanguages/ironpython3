@@ -10,7 +10,7 @@ import os
 import sys
 import unittest
 
-from iptest import IronPythonTestCase, is_cli, path_modifier, run_test, skipUnlessIronPython
+from iptest import IronPythonTestCase, is_cli, is_mono, path_modifier, run_test, skipUnlessIronPython
 
 class SysTest(IronPythonTestCase):
     def test_dont_write_bytecode(self):
@@ -706,6 +706,7 @@ except RecursionError:
         out = subprocess.check_output([sys.executable, '-c', code])
         self.assertEqual(out.strip(), b'True')
 
+    @skipUnlessIronPython()
     def test_setrecursionlimit_light_throw_target(self):
         import subprocess
         code = """import sys
@@ -746,7 +747,8 @@ print(out[0])
         out = subprocess.check_output([sys.executable, '-c', code])
         self.assertEqual(out.strip(), b'True')
 
-    @unittest.skipUnless(is_cli, 'IronPython specific test')
+    @skipUnlessIronPython()
+    @unittest.skipIf(is_mono, 'EnsureSufficientExecutionStack does not detect the small stack on Mono')
     def test_setrecursionlimit_small_stack(self):
         import subprocess
         code = """import sys

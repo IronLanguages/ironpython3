@@ -90,6 +90,9 @@ namespace IronPython.Runtime.Exceptions {
         private readonly CodeContext/*!*/ _context;
         private readonly TraceBackFrame _back;
 
+        // The holder through which the code of the frame publishes its current line, see FunctionStack.LineNumberHolder.
+        private readonly IRuntimeVariables _lineNumberHolder;
+
         internal TraceBackFrame(CodeContext/*!*/ context, PythonDictionary globals, object locals, FunctionCode code) {
             _globals = globals;
             _locals = locals;
@@ -98,13 +101,15 @@ namespace IronPython.Runtime.Exceptions {
             _lineNo = 1;
         }
 
-        internal TraceBackFrame(CodeContext/*!*/ context, PythonDictionary globals, object locals, FunctionCode code, TraceBackFrame back) {
+        /// <param name="lineNumberHolder">The <see cref="FunctionStack.LineNumberHolder"/> of the entry of the frame, if any.</param>
+        internal TraceBackFrame(CodeContext/*!*/ context, PythonDictionary globals, object locals, FunctionCode code, TraceBackFrame back, IRuntimeVariables lineNumberHolder = null) {
             _globals = globals;
             _locals = locals;
             _code = code;
             _context = context;
             _back = back;
             _lineNo = 1;
+            _lineNumberHolder = lineNumberHolder;
         }
 
         internal TraceBackFrame(PythonTracebackListener traceAdapter, FunctionCode code, TraceBackFrame back, PythonDebuggingPayload debugProperties, Func<IDictionary<object, object>> scopeCallback) {
@@ -144,6 +149,8 @@ namespace IronPython.Runtime.Exceptions {
                 return _context;
             }
         }
+
+        internal IRuntimeVariables LineNumberHolder => _lineNumberHolder;
 
         internal TracebackDelegate TraceDelegate {
             get {
@@ -223,10 +230,16 @@ namespace IronPython.Runtime.Exceptions {
         ///   Gets the current line of a frame that isn't traced.
         /// </summary>
         /// <remarks>
-        ///   While the code of the frame runs, compiled code publishes its line through the frame stack entry, which is read only on the
-        ///   thread of the entry. Otherwise, the frame reports the line saved by <see cref="SaveLineNumber"/>, or 1 if no line is known.
+        ///   Code that publishes its line through a holder on the heap has its line read from there, on any thread, also after the code
+        ///   finished. While the code of the frame runs, other compiled code publishes its line through the frame stack entry, which is
+        ///   read only on the thread of the entry. Otherwise, the frame reports the line saved by <see cref="SaveLineNumber"/>, or 1 if no
+        ///   line is known.
         /// </remarks>
         private unsafe int GetLineNumber() {
+            if (_lineNumberHolder != null) {
+                return (int)_lineNumberHolder[0];
+            }
+
             List<FunctionStack> stack = PythonOps.GetFunctionStackNoCreate();
             if (stack != null) {
                 for (int i = stack.Count - 1; i >= 0; i--) {

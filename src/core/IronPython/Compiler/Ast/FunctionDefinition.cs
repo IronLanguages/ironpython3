@@ -732,11 +732,11 @@ namespace IronPython.Compiler.Ast {
             if (Body.CanThrow && GlobalParent.PyContext.PythonOptions.Frames) {
                 MSAst.Expression codeObject = Ast.Property(_functionParam, typeof(PythonFunction).GetProperty(nameof(PythonFunction.__code__)));
                 if (inPythonGenerator) {
-                    body = AddGeneratorFrame(LocalContext, codeObject, body);
+                    body = AddGeneratorFrame(LocalContext, codeObject, body, publishLineNumber: HasLineNumber);
 #if FEATURE_NET_ASYNC
                 } else if (IsAsync) {
                     asyncFrame = _asyncFrame;
-                    body = AddAsyncFrame(LocalContext, asyncFrame, codeObject, body);
+                    body = AddAsyncFrame(LocalContext, asyncFrame, codeObject, body, publishLineNumber: HasLineNumber);
 #endif
                 } else {
                     body = AddFrame(LocalContext, codeObject, body, publishLineNumber: HasLineNumber);

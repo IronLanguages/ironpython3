@@ -194,7 +194,8 @@ Handle an exception by displaying it with a traceback on sys.stderr._")]
                             Builtin.globals(elem.Context),
                             Builtin.locals(elem.Context),
                             elem.Code,
-                            cur
+                            cur,
+                            elem.LineNumberHolder
                         );
 
                         stack[i] = elem.WithFrame(cur);

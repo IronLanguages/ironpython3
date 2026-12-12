@@ -2511,9 +2511,10 @@ namespace IronPython.Runtime.Operations {
                             stack.Context.GlobalDict,
                             stack.Context.Dict,
                             stack.Code,
-                            lastTraceBackFrame
+                            lastTraceBackFrame,
+                            stack.LineNumberHolder
                         );
-                        // the entry doesn't get this frame, so the frame keeps the current line
+                        // the entry doesn't get this frame, so the frame keeps the current line, unless it reads it from the holder
                         tbf.SaveLineNumber(stack.LineNumberPtr);
                     }
 
@@ -3304,6 +3305,20 @@ namespace IronPython.Runtime.Operations {
 
             return new PythonGenerator(function, next, data);
         }
+
+        /// <summary>
+        ///   Gets the runtime variables of the variables of a generator body at <paramref name="indexes"/> of <paramref name="data"/>, the
+        ///   tuple of <paramref name="size"/> items into which the body's variables are lifted.
+        /// </summary>
+        public static IRuntimeVariables GetGeneratorRuntimeVariables(MutableTuple data, int size, int[] indexes)
+            => new GeneratorRuntimeVariables(data, size, indexes);
+
+        /// <summary>
+        ///   Gets the runtime variables of the variable of a generator body at <paramref name="index"/> of <paramref name="data"/>, the
+        ///   tuple of <paramref name="size"/> items into which the body's variables are lifted.
+        /// </summary>
+        public static IRuntimeVariables GetGeneratorRuntimeVariables(MutableTuple data, int size, int index)
+            => new GeneratorRuntimeVariables(data, size, index);
 
 
         public static PythonCoroutine MakeCoroutine(PythonFunction function, MutableTuple data, object generatorCode) {
@@ -4555,7 +4570,8 @@ namespace IronPython.Runtime.Operations {
         /// <remarks>
         ///   <paramref name="lineNo"/> must be a local of the compiled method that pushes the frame, which stays at the same address until
         ///   the method removes the entry with <see cref="PopFrame(List{FunctionStack})"/>. Interpreted code must not call this method:
-        ///   the interpreter passes a reference to a copy of the variable.
+        ///   the interpreter passes a reference to a copy of the variable. Interpreted code calls
+        ///   <see cref="PushFrame(CodeContext, FunctionCode, IRuntimeVariables)"/> instead.
         /// </remarks>
         public static List<FunctionStack> PushFrame(CodeContext/*!*/ context, FunctionCode function, ref int lineNo) {
             List<FunctionStack> stack = GetFunctionStack();
@@ -4563,6 +4579,17 @@ namespace IronPython.Runtime.Operations {
             nint lineNumberPtr = Unsafe.ByteOffset(ref Unsafe.NullRef<int>(), ref lineNo);
             AssertOnStack(lineNumberPtr);
             stack.Add(new FunctionStack(context, function, lineNumberPtr));
+            return stack;
+        }
+
+        /// <summary>
+        ///   Pushes the frame of code that can't suspend, which publishes its current line through the entry, where the variable of the line
+        ///   isn't a local on the stack: in interpreted code, or where dynamic code isn't supported.
+        /// </summary>
+        /// <param name="lineNumberHolder">The runtime variables of the variable that holds the current line of the code.</param>
+        public static List<FunctionStack> PushFrame(CodeContext/*!*/ context, FunctionCode function, IRuntimeVariables lineNumberHolder) {
+            List<FunctionStack> stack = GetFunctionStack();
+            stack.Add(new FunctionStack(context, function, lineNumberHolder));
             return stack;
         }
 
@@ -4624,8 +4651,11 @@ namespace IronPython.Runtime.Operations {
         ///   Pushes the frame of a generator body on the current thread, and hands it over to <paramref name="generator"/>, which removes
         ///   it at each suspension, adds it back at each resumption, and removes it when the body finishes.
         /// </summary>
-        public static void PushGeneratorFrame(CodeContext/*!*/ context, PythonGenerator generator, FunctionCode function) {
-            generator.PushFrame(context, function);
+        /// <param name="lineNumberHolder">
+        ///   The runtime variables of the variable that holds the current line of the body, or null if the body doesn't publish its line.
+        /// </param>
+        public static void PushGeneratorFrame(CodeContext/*!*/ context, PythonGenerator generator, FunctionCode function, IRuntimeVariables? lineNumberHolder) {
+            generator.PushFrame(context, function, lineNumberHolder);
         }
 
 #if FEATURE_NET_ASYNC
@@ -4633,8 +4663,11 @@ namespace IronPython.Runtime.Operations {
         ///   Pushes the frame of an async body on the current thread, and hands it over to <paramref name="frame"/>, which removes it each
         ///   time the body suspends, adds it back each time the body resumes, and removes it when the body finishes.
         /// </summary>
-        public static void PushAsyncFrame(CodeContext/*!*/ context, AsyncBodyFrame frame, FunctionCode function) {
-            frame.PushFrame(context, function);
+        /// <param name="lineNumberHolder">
+        ///   The runtime variables of the variable that holds the current line of the body, or null if the body doesn't publish its line.
+        /// </param>
+        public static void PushAsyncFrame(CodeContext/*!*/ context, AsyncBodyFrame frame, FunctionCode function, IRuntimeVariables? lineNumberHolder) {
+            frame.PushFrame(context, function, lineNumberHolder);
         }
 #endif
 
@@ -4788,24 +4821,41 @@ namespace IronPython.Runtime.Operations {
         public readonly CodeContext/*!*/ Context;
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Security", "CA2104:DoNotDeclareReadOnlyMutableReferenceTypes")]
         public readonly FunctionCode/*!*/ Code;
-        public readonly TraceBackFrame? Frame;
+
+        // The frame object of the entry, or until the entry gets one, its line number holder. The holder shares the field, rather than
+        // having one of its own, so that the entry stays small: an entry is copied at each push and pop of a frame.
+        private readonly object? _frameOrLineNumberHolder;
+
+        public TraceBackFrame? Frame => _frameOrLineNumberHolder as TraceBackFrame;
 
         /// <summary>
-        ///   The address of the variable that holds the current line of the code, or 0 if the code doesn't publish its line.
+        ///   The address of the variable that holds the current line of the code, or 0 if the code doesn't publish its line this way.
         /// </summary>
         /// <remarks>
-        ///   Only compiled code that can't suspend publishes its line (see <see cref="PythonOps.PushFrame(CodeContext, FunctionCode, ref int)"/>).
+        ///   Only compiled code that can't suspend publishes its line this way (see <see cref="PythonOps.PushFrame(CodeContext, FunctionCode, ref int)"/>).
         ///   The variable is a local of the compiled method, so the address is valid only while the entry is on the frame stack of its thread.
         ///   The address is an integer rather than a pointer, so that only the code that reads the line needs unsafe code.
         /// </remarks>
         internal readonly nint LineNumberPtr;
+
+        /// <summary>
+        ///   The holder of the variable that holds the current line of the code, as its only variable, or null if the code doesn't publish its
+        ///   line this way.
+        /// </summary>
+        /// <remarks>
+        ///   Code publishes its line this way where the variable isn't a local on the stack: interpreted code, and the bodies of generators and
+        ///   async functions (see <see cref="PythonOps.PushFrame(CodeContext, FunctionCode, IRuntimeVariables)"/>). The holder is on the heap,
+        ///   so it can be read on any thread, and after the entry is removed from the frame stack, when it holds the last line of the code.
+        ///   Once the entry has a frame object, the frame object keeps the holder.
+        /// </remarks>
+        internal IRuntimeVariables? LineNumberHolder
+            => _frameOrLineNumberHolder is TraceBackFrame frame ? frame.LineNumberHolder : (IRuntimeVariables?)_frameOrLineNumberHolder;
 
         internal FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code) {
             Assert.NotNull(context, code);
 
             Context = context;
             Code = code;
-            Frame = null;
         }
 
         internal FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, nint lineNumberPtr) {
@@ -4813,8 +4863,15 @@ namespace IronPython.Runtime.Operations {
 
             Context = context;
             Code = code;
-            Frame = null;
             LineNumberPtr = lineNumberPtr;
+        }
+
+        internal FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, IRuntimeVariables? lineNumberHolder) {
+            Assert.NotNull(context, code);
+
+            Context = context;
+            Code = code;
+            _frameOrLineNumberHolder = lineNumberHolder;
         }
 
         private FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, TraceBackFrame frame, nint lineNumberPtr) {
@@ -4822,19 +4879,25 @@ namespace IronPython.Runtime.Operations {
 
             Context = context;
             Code = code;
-            Frame = frame;
+            _frameOrLineNumberHolder = frame;
             LineNumberPtr = lineNumberPtr;
         }
 
         internal FunctionStack(TraceBackFrame frame) {
             Context = frame.Context;
             Code = frame.f_code;
-            Frame = frame;
+            _frameOrLineNumberHolder = frame;
         }
 
         /// <summary>
         ///   Makes a copy of this entry with the given frame object, which keeps publishing the line of the code.
         /// </summary>
-        internal FunctionStack WithFrame(TraceBackFrame frame) => new FunctionStack(Context, Code, frame, LineNumberPtr);
+        /// <remarks>
+        ///   The frame object takes over the <see cref="LineNumberHolder"/> of this entry, so it must have been created with it.
+        /// </remarks>
+        internal FunctionStack WithFrame(TraceBackFrame frame) {
+            Debug.Assert(frame.LineNumberHolder == LineNumberHolder, "the frame object should keep the line number holder of the entry");
+            return new FunctionStack(Context, Code, frame, LineNumberPtr);
+        }
     }
 }

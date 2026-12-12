@@ -515,6 +515,15 @@ namespace IronPython.Runtime {
         }
 
         /// <summary>
+        /// Returns the qualified name of the code.
+        /// </summary>
+        public string co_qualname {
+            get {
+                return PythonCode.QualifiedName;
+            }
+        }
+
+        /// <summary>
         /// Returns a list of global variable names accessed by the code.
         /// </summary>
         public PythonTuple co_names {
@@ -1016,7 +1025,7 @@ namespace IronPython.Runtime {
         #region IExpressionSerializable Members
 
         Expression IExpressionSerializable.CreateExpression() {
-            return Expression.Call(
+            Expression res = Expression.Call(
                 typeof(PythonOps).GetMethod(nameof(PythonOps.MakeFunctionCode)),
                 Compiler.Ast.PythonAst._globalContext,
                 Expression.Constant(_lambda.Name),
@@ -1037,6 +1046,17 @@ namespace IronPython.Runtime {
                 TupleToStringArray(co_varnames),
                 Expression.Constant(_localCount)
             );
+
+            // a separate call, so that the signature of MakeFunctionCode used by compiled assemblies does not change
+            if (co_qualname != co_name) {
+                res = Expression.Call(
+                    typeof(PythonOps).GetMethod(nameof(PythonOps.SetQualifiedName)),
+                    res,
+                    Expression.Constant(co_qualname)
+                );
+            }
+
+            return res;
         }
 
         private static Expression TupleToStringArray(PythonTuple tuple) {

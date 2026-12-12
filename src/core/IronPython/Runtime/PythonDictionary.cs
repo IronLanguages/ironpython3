@@ -19,7 +19,7 @@ using IronPython.Runtime.Types;
 namespace IronPython.Runtime {
 
     [PythonType("dict"), Serializable, DebuggerTypeProxy(typeof(DebugProxy)), DebuggerDisplay("Count = {Count}")]
-    public class PythonDictionary : IDictionary<object, object>, IDictionary,
+    public class PythonDictionary : IDictionary<object, object>, IDictionary, IReadOnlyDictionary<object, object>,
         ICodeFormattable, IStructuralEquatable {
         internal DictionaryStorage _storage;
 
@@ -170,6 +170,16 @@ namespace IronPython.Runtime {
             [PythonHidden]
             get { return values(); }
         }
+
+        #endregion
+
+        #region IReadOnlyDictionary<object, object> Members
+
+        // Keys and Values are implemented explicitly because the public properties
+        // return ICollection<object>, which does not match the interface signatures.
+        IEnumerable<object> IReadOnlyDictionary<object, object>.Keys => Keys;
+
+        IEnumerable<object> IReadOnlyDictionary<object, object>.Values => Values;
 
         #endregion
 

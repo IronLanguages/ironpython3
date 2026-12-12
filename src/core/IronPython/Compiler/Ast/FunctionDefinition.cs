@@ -108,11 +108,23 @@ namespace IronPython.Compiler.Ast {
 
         public Statement Body { get; set; }
 
+        internal override bool HasLineNumber => Body.CanThrow;
+
         public SourceLocation Header => GlobalParent.IndexToLocation(HeaderIndex);
 
         public int HeaderIndex { get; set; }
 
         public override string Name => _name;
+
+        /// <summary>
+        /// The name of the variable the function is bound to. It differs from <see cref="Name"/>
+        /// if the name is private and gets mangled because it is defined in a class.
+        /// </summary>
+        internal string BindingName {
+            get => _bindingName ?? Name;
+            set => _bindingName = value;
+        }
+        private string _bindingName;
 
         public IList<Expression> Decorators { get; internal set; }
 
@@ -727,7 +739,7 @@ namespace IronPython.Compiler.Ast {
                     body = AddAsyncFrame(LocalContext, asyncFrame, codeObject, body);
 #endif
                 } else {
-                    body = AddFrame(LocalContext, codeObject, body);
+                    body = AddFrame(LocalContext, codeObject, body, publishLineNumber: HasLineNumber);
                     locals.Add(FunctionStackVariable);
                 }
             }

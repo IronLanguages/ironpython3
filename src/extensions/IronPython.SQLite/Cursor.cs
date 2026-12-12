@@ -10,6 +10,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using Community.CsharpSqlite;
 using IronPython.Runtime;
@@ -314,15 +315,19 @@ namespace IronPython.SQLite
 
                     if(converter != null)
                     {
-                        byte[] val = Sqlite3.sqlite3_column_blob(this.statement.st, i);
-                        if(val == null)
+                        // converters get the raw bytes, which are UTF-8 for text values
+                        byte[] val = Sqlite3.sqlite3_column_type(this.statement.st, i) == Sqlite3.SQLITE_TEXT
+                            ? Encoding.UTF8.GetBytes(Sqlite3.sqlite3_column_text(this.statement.st, i))
+                            : Sqlite3.sqlite3_column_blob(this.statement.st, i);
+
+                        // like CPython, NULL and empty values are not converted
+                        if(val == null || val.Length == 0)
                         {
                             converted = null;
                         }
                         else
                         {
-                            string item = Latin1.GetString(val, 0, val.Length);
-                            converted = PythonCalls.Call(context, converter, item);
+                            converted = PythonCalls.Call(context, converter, new Bytes(val));
                         }
                     }
                     else

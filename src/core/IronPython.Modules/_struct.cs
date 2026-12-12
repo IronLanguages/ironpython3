@@ -899,15 +899,21 @@ namespace IronPython.Modules {
         private static CacheDict<string, Struct> _cache = new CacheDict<string, Struct>(MAX_CACHE_SIZE);
 
         private static string FormatObjectToString(object fmt) {
-            if (fmt is IList<byte> b) {
-                return PythonOps.MakeString(b);
+            if (fmt is Bytes b) return PythonOps.MakeString(b);
+
+            string str = fmt switch {
+                string s => s,
+                Extensible<string> es => es.Value,
+                _ => throw PythonOps.TypeError("Struct() argument 1 must be a str or bytes object, not {0}", PythonOps.GetPythonTypeName(fmt)),
+            };
+            foreach (char c in str) {
+                if (c > 0x7f) {
+                    // replicate CPython behaviour: throws UnicodeEncodeError if non-ASCII
+                    StringOps.DoEncodeAscii(str);
+                    break;
+                }
             }
-            if (Converter.TryConvertToString(fmt, out string res)) {
-                // replicate CPython behaviour: throws UnicodeEncodeError if non-ASCII
-                StringOps.DoEncodeAscii(res);
-                return res;
-            }
-            throw PythonOps.TypeError("Struct() argument 1 must be a str or bytes object, not {0}", PythonOps.GetPythonTypeName(fmt));
+            return str;
         }
 
         private static Struct GetStructFromCache(CodeContext/*!*/ context, object fmt) {

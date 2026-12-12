@@ -108,7 +108,7 @@ namespace IronPython.Compiler {
             if (pc.ShouldInterpret(Ast)) {
                 return ((Microsoft.Scripting.Ast.LightExpression<Func<FunctionCode, object>>)Ast.GetLambda()).Compile(pc.Options.CompilationThreshold);
             } else {
-                return CompilerHelpers.Compile(((Microsoft.Scripting.Ast.LightExpression<Func<FunctionCode, object>>)Ast.GetLambda()).ReduceToLambda(), pc.EmitDebugSymbols(SourceUnit));
+                return ((Microsoft.Scripting.Ast.LightExpression<Func<FunctionCode, object>>)Ast.GetLambda()).ReduceToLambda().CompileWithDebugSymbols(pc.EmitDebugSymbols(SourceUnit));
             }
         }
     }

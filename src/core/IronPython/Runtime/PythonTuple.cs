@@ -120,7 +120,7 @@ namespace IronPython.Runtime {
 
         internal static PythonTuple MakeTuple(params object?[] items) {
             if (items.Length == 0) return EMPTY;
-            return new PythonTuple(DefaultContext.Default, items);
+            return new PythonTuple(items);
         }
 
         private static object?[] MakeItems(CodeContext context, object? o) {

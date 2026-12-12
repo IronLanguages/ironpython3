@@ -400,9 +400,14 @@ namespace IronPython.Compiler {
         }
 
         private string ReadName() {
+            string name = ReadUnmangledName();
+            return name is null ? null : FixName(name);
+        }
+
+        private string ReadUnmangledName() {
             if (PeekToken() is NameToken n) {
                 NextToken();
-                return FixName(n.Name);
+                return n.Name;
             }
 
             ReportSyntaxError(_lookahead);
@@ -1047,7 +1052,7 @@ namespace IronPython.Compiler {
             Eat(TokenKind.KeywordClass);
 
             var start = GetStart();
-            string name = ReadName();
+            string name = ReadUnmangledName();
             if (name == null) {
                 // no name, assume there's no class.
                 return new ClassDefinition(string.Empty, null, null, ErrorStmt());
@@ -1061,10 +1066,13 @@ namespace IronPython.Compiler {
             }
             var mid = GetEnd();
 
+            // the class is bound to its name mangled as in the surrounding class
+            string bindingName = FixName(name);
+
             // Save private prefix
             string savedPrefix = SetPrivatePrefix(name);
 
-            var ret = new ClassDefinition(name, bases, keywords);
+            var ret = new ClassDefinition(name, bases, keywords) { BindingName = bindingName };
             PushClass(ret);
 
             // Parse the class body
@@ -1151,7 +1159,8 @@ namespace IronPython.Compiler {
             bool isAsync = asyncStart.HasValue;
             Eat(TokenKind.KeywordDef);
             var start = asyncStart ?? GetStart();   // like in CPython, an async function starts at its 'async' keyword
-            string name = ReadName();
+            string name = ReadUnmangledName();
+            string bindingName = name is null ? null : FixName(name);
 
             Eat(TokenKind.LeftParenthesis);
 
@@ -1163,7 +1172,7 @@ namespace IronPython.Compiler {
             FunctionDefinition ret;
             if (parameters == null) {
                 // error in parameters
-                ret = new FunctionDefinition(name, Array.Empty<Parameter>(), isAsync);
+                ret = new FunctionDefinition(name, Array.Empty<Parameter>(), isAsync) { BindingName = bindingName };
                 ret.SetLoc(_globalParent, start, lEnd);
                 return ret;
             }
@@ -1176,7 +1185,7 @@ namespace IronPython.Compiler {
             var rStart = GetStart();
             var rEnd = GetEnd();
 
-            ret = new FunctionDefinition(name, parameters, isAsync);
+            ret = new FunctionDefinition(name, parameters, isAsync) { BindingName = bindingName };
             PushFunction(ret);
 
             Statement body = ParseClassOrFuncBody();

@@ -734,65 +734,68 @@ namespace IronPython.Compiler {
                     return ReadOctalNumber();
                 }
                 isPrefix0 = true;
-
-                // skip leading zeroes
-                while (true) {
-                    NextChar('_');
-                    if (!NextChar('0')) break;
-                }
             }
 
-            bool isFirstChar = true;
-            while (true) {
-                NextChar('_');
-                int ch = NextChar();
+            if (!ReadDecimalTail()) return ReportInvalidNumber();
 
-                switch (ch) {
-                    case '.':
-                        return ReadFraction();
+            switch (NextChar()) {
+                case '.':
+                    return ReadFraction();
 
-                    case 'e':
-                    case 'E':
-                        var exp = ReadExponent();
-                        if (exp != null) return exp;
+                case 'e':
+                case 'E':
+                    var exp = ReadExponent();
+                    if (exp != null) return exp;
 
-                        BufferBack();
-                        MarkTokenEnd();
+                    BufferBack();
+                    break;
 
-                        // TODO: parse in place
-                        return new ConstantValueToken(ParseInteger(GetTokenSpan(), 10));
+                case 'j':
+                case 'J':
+                    MarkTokenEnd();
 
-                    case 'j':
-                    case 'J':
-                        MarkTokenEnd();
+                    // TODO: parse in place
+                    return new ConstantValueToken(LiteralParser.ParseImaginary(GetTokenString()));
 
-                        // TODO: parse in place
-                        return new ConstantValueToken(LiteralParser.ParseImaginary(GetTokenString()));
+                default:
+                    BufferBack();
+                    break;
+            }
 
-                    case '0':
-                    case '1':
-                    case '2':
-                    case '3':
-                    case '4':
-                    case '5':
-                    case '6':
-                    case '7':
-                    case '8':
-                    case '9':
+            MarkTokenEnd();
+            var span = GetTokenSpan();
+            if (isPrefix0) {
+                // old-style octal literals such as 0777 are not allowed, only zeroes may follow a leading 0
+                foreach (var c in span) {
+                    if (c != '0' && c != '_') {
+                        ReportSyntaxError(BufferTokenSpan, Resources.InvalidToken, ErrorCodes.SyntaxError);
                         break;
-
-                    default:
-                        BufferBack();
-                        MarkTokenEnd();
-                        if (isPrefix0 && !isFirstChar) {
-                            ReportSyntaxError(BufferTokenSpan, "invalid token", ErrorCodes.SyntaxError);
-                        }
-
-                        // TODO: parse in place
-                        return new ConstantValueToken(ParseInteger(GetTokenSpan(), 10));
+                    }
                 }
-                isFirstChar = false;
             }
+
+            // TODO: parse in place
+            return new ConstantValueToken(ParseInteger(span, 10));
+        }
+
+        private static bool IsDecimalDigit(int ch) => ch >= '0' && ch <= '9';
+
+        /// <summary>
+        /// Reads the decimal digits following a digit that was already read. Digits may be separated
+        /// by single underscores (PEP 515). Returns false when an underscore is not followed by a digit.
+        /// </summary>
+        private bool ReadDecimalTail() {
+            while (true) {
+                if (NextChar('_') && !IsDecimalDigit(Peek())) return false;
+                if (!IsDecimalDigit(Peek())) return true;
+                NextChar();
+            }
+        }
+
+        private Token ReportInvalidNumber() {
+            MarkTokenEnd();
+            ReportSyntaxError(BufferTokenSpan, Resources.InvalidToken, ErrorCodes.SyntaxError);
+            return new ConstantValueToken(ScriptingRuntimeHelpers.Int32ToObject(0));
         }
 
         private Token ReadBinaryNumber() {
@@ -802,7 +805,7 @@ namespace IronPython.Compiler {
             BigInteger bigInt = BigInteger.Zero;
             bool isFirstChar = true;
             while (true) {
-                NextChar('_');
+                bool underscore = NextChar('_');
                 int ch = NextChar();
                 switch (ch) {
                     case '0':
@@ -828,7 +831,7 @@ namespace IronPython.Compiler {
                         BufferBack();
                         MarkTokenEnd();
 
-                        if (isFirstChar) {
+                        if (isFirstChar || underscore) {
                             var errorStart = new SourceLocation(_tokenEndIndex, IndexToLocation(_tokenEndIndex).Line, IndexToLocation(_tokenEndIndex).Column - 1);
                             ReportSyntaxError(new SourceSpan(errorStart, BufferTokenEnd), Resources.InvalidToken, ErrorCodes.SyntaxError);
                         }
@@ -924,48 +927,36 @@ namespace IronPython.Compiler {
         }
 
         private Token ReadFraction() {
-            while (true) {
-                int ch = NextChar();
-
-                switch (ch) {
-                    case '0':
-                    case '1':
-                    case '2':
-                    case '3':
-                    case '4':
-                    case '5':
-                    case '6':
-                    case '7':
-                    case '8':
-                    case '9':
-                        break;
-
-                    case 'e':
-                    case 'E':
-                        var exp = ReadExponent();
-                        if (exp != null) return exp;
-
-                        BufferBack();
-                        MarkTokenEnd();
-
-                        // TODO: parse in place
-                        return new ConstantValueToken(ParseFloat(GetTokenString()));
-
-                    case 'j':
-                    case 'J':
-                        MarkTokenEnd();
-
-                        // TODO: parse in place
-                        return new ConstantValueToken(LiteralParser.ParseImaginary(GetTokenString()));
-
-                    default:
-                        BufferBack();
-                        MarkTokenEnd();
-
-                        // TODO: parse in place
-                        return new ConstantValueToken(ParseFloat(GetTokenString()));
-                }
+            if (IsDecimalDigit(Peek())) {
+                NextChar();
+                if (!ReadDecimalTail()) return ReportInvalidNumber();
             }
+
+            switch (NextChar()) {
+                case 'e':
+                case 'E':
+                    var exp = ReadExponent();
+                    if (exp != null) return exp;
+
+                    BufferBack();
+                    break;
+
+                case 'j':
+                case 'J':
+                    MarkTokenEnd();
+
+                    // TODO: parse in place
+                    return new ConstantValueToken(LiteralParser.ParseImaginary(GetTokenString()));
+
+                default:
+                    BufferBack();
+                    break;
+            }
+
+            MarkTokenEnd();
+
+            // TODO: parse in place
+            return new ConstantValueToken(ParseFloat(GetTokenString()));
         }
 
         private Token ReadExponent() {
@@ -976,39 +967,30 @@ namespace IronPython.Compiler {
                 ch = NextChar();
             }
 
-            while (true) {
-                switch (ch) {
-                    case '0':
-                    case '1':
-                    case '2':
-                    case '3':
-                    case '4':
-                    case '5':
-                    case '6':
-                    case '7':
-                    case '8':
-                    case '9':
-                        ch = NextChar();
-                        break;
-
-                    case 'j':
-                    case 'J':
-                        MarkTokenEnd();
-
-                        // TODO: parse in place
-                        return new ConstantValueToken(LiteralParser.ParseImaginary(GetTokenString()));
-
-                    default:
-                        BufferBack();
-                        if (idx == CurrentIndex) {
-                            return null;
-                        }
-                        MarkTokenEnd();
-
-                        // TODO: parse in place
-                        return new ConstantValueToken(ParseFloat(GetTokenString()));
+            if (!IsDecimalDigit(ch)) {
+                BufferBack();
+                if (idx == CurrentIndex) {
+                    return null;
                 }
+                MarkTokenEnd();
+
+                // TODO: parse in place
+                return new ConstantValueToken(ParseFloat(GetTokenString()));
             }
+
+            if (!ReadDecimalTail()) return ReportInvalidNumber();
+
+            if (NextChar('j') || NextChar('J')) {
+                MarkTokenEnd();
+
+                // TODO: parse in place
+                return new ConstantValueToken(LiteralParser.ParseImaginary(GetTokenString()));
+            }
+
+            MarkTokenEnd();
+
+            // TODO: parse in place
+            return new ConstantValueToken(ParseFloat(GetTokenString()));
         }
 
         private Token ReadName() {

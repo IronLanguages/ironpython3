@@ -327,7 +327,7 @@ namespace IronPython.Hosting {
             }
         }
 
-        public override void GetHelp(out string commandLine, out string[,] options, out string[,] environmentVariables, out string comments) {
+        public override void GetHelp(out string commandLine, out string[,] options, out string[,] environmentVariables, out string? comments) {
             string[,] standardOptions;
             base.GetHelp(out _, out standardOptions, out environmentVariables, out comments);
 

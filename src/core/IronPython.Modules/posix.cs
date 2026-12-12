@@ -300,6 +300,57 @@ namespace IronPython.Modules {
             return Syscall.isatty(fd);
         }
 
+
+        [PythonHidden(PlatformsAttribute.PlatformFamily.Windows)]
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        [Documentation("""
+            get_blocking(fd) -> bool
+
+            Get the blocking mode of the file descriptor:
+            False if the O_NONBLOCK flag is set, True if the flag is cleared.
+            """)]
+        public static bool get_blocking(int fd)
+            => (GetFileStatusFlags(fd) & NativeConvert.FromOpenFlags(OpenFlags.O_NONBLOCK)) == 0;
+
+        [PythonHidden(PlatformsAttribute.PlatformFamily.Windows)]
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        [Documentation("""
+            set_blocking(fd, blocking)
+
+            Set the blocking mode of the specified file descriptor.
+            Set the O_NONBLOCK flag if blocking is False,
+            clear the O_NONBLOCK flag otherwise.
+            """)]
+        public static void set_blocking(int fd, bool blocking) {
+            int flags = GetFileStatusFlags(fd);
+            int nonblock = NativeConvert.FromOpenFlags(OpenFlags.O_NONBLOCK);
+            int newFlags = blocking ? flags & ~nonblock : flags | nonblock;
+            if (newFlags == flags) return;
+
+            int result;
+            Errno errno;
+            do {
+                result = Syscall.fcntl(fd, FcntlCommand.F_SETFL, newFlags);
+            } while (UnixMarshal.ShouldRetrySyscall(result, out errno));
+
+            if (result == -1) throw GetOsError(NativeConvert.FromErrno(errno));
+        }
+
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        private static int GetFileStatusFlags(int fd) {
+            int result;
+            Errno errno;
+            do {
+                result = Syscall.fcntl(fd, FcntlCommand.F_GETFL);
+            } while (UnixMarshal.ShouldRetrySyscall(result, out errno));
+
+            if (result == -1) throw GetOsError(NativeConvert.FromErrno(errno));
+            return result;
+        }
+
 #endif
     }
 }

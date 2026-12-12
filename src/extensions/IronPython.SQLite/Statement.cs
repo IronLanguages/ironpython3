@@ -185,6 +185,12 @@ namespace IronPython.SQLite
                 rc = Sqlite3.sqlite3_bind_text(st, index, (string)arg, -1, Sqlite3.SQLITE_TRANSIENT);
             else if(arg is byte[])
                 rc = Sqlite3.sqlite3_bind_blob(this.st, index, (byte[])arg, -1, Sqlite3.SQLITE_TRANSIENT);
+            else if(arg is IBufferProtocol bufferProtocol)
+            {
+                // bytes, bytearray, memoryview...
+                using IPythonBuffer buffer = bufferProtocol.GetBuffer();
+                rc = Sqlite3.sqlite3_bind_blob(this.st, index, buffer.AsReadOnlySpan().ToArray(), -1, Sqlite3.SQLITE_TRANSIENT);
+            }
             else
                 throw PythonSQLite.MakeInterfaceError("Unable to bind parameter {0} - unsupported type {1}".Format(index, arg.GetType()));
 
@@ -225,31 +231,8 @@ namespace IronPython.SQLite
 
         private object adaptValue(CodeContext context, object value)
         {
-            object proto = DynamicHelpers.GetPythonTypeFromType(typeof(PythonSQLite.PrepareProtocol));
-            object type = DynamicHelpers.GetPythonType(value);
-
-            object key = new PythonTuple(DefaultContext.Default, new[] { type, proto });
-
-            object adapter;
-            if(PythonSQLite.adapters.TryGetValue(key, out adapter))
-            {
-                object adapted = PythonCalls.Call(context, adapter, value);
-                return adapted;
-            }
-
-            // TODO: Use proto? Any value whatsoever?
-
-            object conform;
-            if(context.LanguageContext.Operations.TryGetMember(value, "__conform__", out conform))
-            {
-                object adapted = PythonCalls.Call(context, conform, proto);
-                if(adapted != null)
-                {
-                    return adapted;
-                }
-            }
-
-            return value;
+            // like CPython, a value that cannot be adapted is bound as is
+            return PythonSQLite.adapt(context, value, DynamicHelpers.GetPythonTypeFromType(typeof(PythonSQLite.PrepareProtocol)), value);
         }
 
         public int RawStep()

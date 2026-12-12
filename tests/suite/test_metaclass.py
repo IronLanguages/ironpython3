@@ -268,18 +268,12 @@ class MetaclassTest(IronPythonTestCase):
         class foo(metaclass=funcMeta):
             pass
 
-        if is_cli:
-            self.assertEqual(recvArgs, ('foo', (), {'__module__': __name__}))
-        else:
-            self.assertEqual(recvArgs, ('foo', (), {'__module__': __name__, '__qualname__': 'MetaclassTest.test_metaclass.<locals>.foo'}))
+        self.assertEqual(recvArgs, ('foo', (), {'__module__': __name__, '__qualname__': 'MetaclassTest.test_metaclass.<locals>.foo'}))
 
         class foo(object,metaclass=funcMeta):
             pass
 
-        if is_cli:
-            self.assertEqual(recvArgs, ('foo', (object, ), {'__module__': __name__}))
-        else:
-            self.assertEqual(recvArgs, ('foo', (object, ), {'__module__': __name__, '__qualname__': 'MetaclassTest.test_metaclass.<locals>.foo'}))
+        self.assertEqual(recvArgs, ('foo', (object, ), {'__module__': __name__, '__qualname__': 'MetaclassTest.test_metaclass.<locals>.foo'}))
 
         class classType: pass
         classType = type(classType)     # get classObj for tests
@@ -330,10 +324,7 @@ class MetaclassTest(IronPythonTestCase):
                 return __class__
             executed = True
 
-        if is_cli:
-            self.assertEqual(attributes, ['prepared', '__module__', '__doc__', 'getclass', 'executed', '__classcell__', 'created'])
-        else:
-            self.assertEqual(attributes, ['prepared', '__module__', '__qualname__', '__doc__', 'getclass', 'executed', '__classcell__', 'created'])
+        self.assertEqual(attributes, ['prepared', '__module__', '__qualname__', '__doc__', 'getclass', 'executed', '__classcell__', 'created'])
 
     def test_prepare_mapping(self):
         import collections.abc

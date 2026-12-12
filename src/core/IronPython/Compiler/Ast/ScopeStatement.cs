@@ -56,6 +56,16 @@ namespace IronPython.Compiler.Ast {
         internal virtual bool IsGeneratorMethod => false;
 
         /// <summary>
+        ///   Whether the code declares <see cref="Node.LineNumberExpression"/> around its body (see <see cref="WrapScopeStatements"/>).
+        ///   Only then can the code store its current line in it, and its frame publish it (see <see cref="Node.AddFrame"/>).
+        /// </summary>
+        /// <remarks>
+        ///   <see cref="Node.LineNumberExpression"/> is a single variable shared by all code. In code that doesn't declare it, a reference
+        ///   to it binds to the variable of an enclosing code that does, which the compiler then hoists into a closure.
+        /// </remarks>
+        internal abstract bool HasLineNumber { get; }
+
+        /// <summary>
         /// The variable used to hold out parents closure tuple in our local scope.
         /// </summary>
         internal MSAst.ParameterExpression? LocalParentTuple { get; private set; }
@@ -93,6 +103,36 @@ namespace IronPython.Compiler.Ast {
         internal bool ContainsSuperCall { get; set; }
 
         public virtual string Name => "<unknown scope>";
+
+        private string? _qualifiedName;
+
+        /// <summary>
+        /// The qualified name of the scope as defined by PEP 3155, e.g. <c>Class.method</c>
+        /// or <c>function.&lt;locals&gt;.inner</c>.
+        /// </summary>
+        internal virtual string QualifiedName => _qualifiedName ??= GetQualifiedName();
+
+        private string GetQualifiedName() {
+            if (IsGlobal) return Name; // the code of a module has no enclosing scope
+
+            string name = this is FunctionDefinition { IsLambda: true } ? "<lambda>" : Name;
+
+            // a name declared global in the enclosing scope is not qualified
+            PythonVariable? variable = this switch {
+                FunctionDefinition function => function.PythonVariable,
+                ClassDefinition @class => @class.PythonVariable,
+                _ => null,
+            };
+            if (variable?.Kind == VariableKind.Global) return name;
+
+            ScopeStatement parent = Parent;
+            return parent switch {
+                // like in CPython, there is no <locals> for the scopes of comprehensions and generator expressions
+                FunctionDefinition { IsGeneratorExpression: false } => parent.QualifiedName + ".<locals>." + name,
+                FunctionDefinition or ClassDefinition or ComprehensionScope => parent.QualifiedName + "." + name,
+                _ => name,
+            };
+        }
 
         internal virtual string Filename => GlobalParent.SourceUnit.Path ?? "<string>";
 
@@ -561,10 +601,17 @@ namespace IronPython.Compiler.Ast {
         /// exception handling.  This ensures the line number is updated as the stack is unwound.
         /// </summary>
         internal MSAst.Expression/*!*/ WrapScopeStatements(MSAst.Expression/*!*/ body, bool canThrow) {
+            // The handler reads the line number.
+            Debug.Assert(!canThrow || HasLineNumber);
+
             if (canThrow) {
+                body = RethrowAfterCatch(body, _catchException, GetUpdateTrackbackExpression(_catchException));
+            }
+
+            if (HasLineNumber) {
                 body = Ast.Block(
                     new[] { LineNumberExpression, LineNumberUpdated },
-                    RethrowAfterCatch(body, _catchException, GetUpdateTrackbackExpression(_catchException))
+                    body
                 );
             }
 

@@ -349,6 +349,17 @@ namespace IronPython.Compiler.Ast {
             get { return _body; }
         }
 
+        internal override bool HasLineNumber => !IsSimpleEval && Body.CanThrow;
+
+        /// <summary>
+        ///   Whether the code is an eval simple enough to reduce to its expression alone (see <see cref="ReduceWorker"/>).
+        /// </summary>
+        private bool IsSimpleEval
+            => _body is ReturnStatement &&
+                (_languageFeatures == ModuleOptions.None ||
+                _languageFeatures == (ModuleOptions.ExecOrEvalCode | ModuleOptions.Interpret) ||
+                _languageFeatures == (ModuleOptions.ExecOrEvalCode | ModuleOptions.Interpret | ModuleOptions.LightThrow));
+
         public bool IsModule { get; }
 
         #endregion
@@ -365,10 +376,7 @@ namespace IronPython.Compiler.Ast {
         }
 
         internal MSAst.Expression ReduceWorker() {
-            if (_body is ReturnStatement retStmt &&
-                (_languageFeatures == ModuleOptions.None ||
-                _languageFeatures == (ModuleOptions.ExecOrEvalCode | ModuleOptions.Interpret) ||
-                _languageFeatures == (ModuleOptions.ExecOrEvalCode | ModuleOptions.Interpret | ModuleOptions.LightThrow))) {
+            if (IsSimpleEval) {
                 // for simple eval's we can construct a simple tree which just
                 // leaves the value on the stack.  Return's can't exist in modules
                 // so this is always safe.
@@ -377,9 +385,9 @@ namespace IronPython.Compiler.Ast {
                 var ret = (ReturnStatement)_body;
                 Ast simpleBody;
                 if ((_languageFeatures & ModuleOptions.LightThrow) != 0) {
-                    simpleBody = LightExceptions.Rewrite(retStmt.Expression.Reduce());
+                    simpleBody = LightExceptions.Rewrite(ret.Expression.Reduce());
                 } else {
-                    simpleBody = retStmt.Expression.Reduce();
+                    simpleBody = ret.Expression.Reduce();
                 }
 
                 var start = IndexToLocation(ret.Expression.StartIndex);
@@ -450,7 +458,7 @@ namespace IronPython.Compiler.Ast {
                 return body;
             }
 
-            return Ast.Block([FunctionStackVariable], AddFrame(LocalContext, FuncCodeExpr, body));
+            return Ast.Block([FunctionStackVariable], AddFrame(LocalContext, FuncCodeExpr, body, publishLineNumber: HasLineNumber));
         }
 
         /// <summary>

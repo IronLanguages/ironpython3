@@ -9,20 +9,19 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 using IronPython.Runtime;
 using IronPython.Runtime.Operations;
 using IronPython.Runtime.Types;
 
-using Microsoft.Scripting.Utils;
-
 namespace IronPython.Modules {
     /// <summary>
     /// Provides support for interop with native code from Python code.
     /// </summary>
     public static partial class CTypes {
-        private static WeakDictionary<PythonType, Dictionary<int, ArrayType>> _arrayTypes = new WeakDictionary<PythonType, Dictionary<int, ArrayType>>();
+        private static readonly ConditionalWeakTable<PythonType, Dictionary<int, ArrayType>> _arrayTypes = new();
 
         /// <summary>
         /// The meta class for ctypes array instances.
@@ -354,9 +353,7 @@ namespace IronPython.Modules {
             }
 
             lock (_arrayTypes) {
-                if (!_arrayTypes.TryGetValue(type, out Dictionary<int, ArrayType> countDict)) {
-                    _arrayTypes[type] = countDict = new Dictionary<int, ArrayType>();
-                }
+                Dictionary<int, ArrayType> countDict = _arrayTypes.GetOrCreateValue(type);
 
                 if (!countDict.TryGetValue(count, out ArrayType res)) {
                     res = countDict[count] = new ArrayType(type.Context.SharedContext,

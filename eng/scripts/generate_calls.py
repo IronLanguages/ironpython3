@@ -495,12 +495,12 @@ def gen_call_expression_instruction_switch(cw):
 
 def gen_call_expression_instructions(cw):
     for i in range(MAX_INSTRUCTION_PROVIDED_CALLS):
-        siteargs = 'object, ' * (i + 1)
+        siteargs = 'object?, ' * (i + 1)
         argfetch = '\n'.join(['        var arg%d = frame.Pop();' % (j-1) for j in range(i, 0, -1)])
         callargs = ', '.join(['target'] + ['arg%d' % j for j in range(i)])
         cw.write("""
 private class Invoke%(argcount)dInstruction : InvokeInstruction {
-    private readonly CallSite<Func<CallSite, CodeContext, %(siteargs)sobject>> _site;
+    private readonly CallSite<Func<CallSite, CodeContext, %(siteargs)sobject?>> _site;
 
     public Invoke%(argcount)dInstruction(PythonContext context) {
         _site = context.CallSite%(argcount)d;
@@ -511,7 +511,7 @@ private class Invoke%(argcount)dInstruction : InvokeInstruction {
     public override int Run(InterpretedFrame frame) {
 %(argfetch)s
         var target = frame.Pop();
-        frame.Push(_site.Target(_site, (CodeContext)frame.Pop(), %(callargs)s));
+        frame.Push(_site.Target(_site, (CodeContext)frame.Pop()!, %(callargs)s));
         return +1;
     }
 }""" % {'siteargs': siteargs, 'argfetch' : argfetch, 'callargs' : callargs, 'argcount' : i, 'consumedCount' : i + 2 })
@@ -519,13 +519,13 @@ private class Invoke%(argcount)dInstruction : InvokeInstruction {
 
 def gen_shared_call_sites_storage(cw):
     for i in range(MAX_INSTRUCTION_PROVIDED_CALLS):
-        siteargs = 'object, ' * (i + 1)
-        cw.writeline('private CallSite<Func<CallSite, CodeContext, %sobject>> _callSite%d;' % (siteargs, i))
+        siteargs = 'object?, ' * (i + 1)
+        cw.writeline('private CallSite<Func<CallSite, CodeContext, %sobject?>> _callSite%d;' % (siteargs, i))
 
 def gen_shared_call_sites_properties(cw):
     for i in range(MAX_INSTRUCTION_PROVIDED_CALLS):
-        siteargs = 'object, ' * (i + 1)
-        cw.enter_block('internal CallSite<Func<CallSite, CodeContext, %sobject>> CallSite%d' % (siteargs, i))
+        siteargs = 'object?, ' * (i + 1)
+        cw.enter_block('internal CallSite<Func<CallSite, CodeContext, %sobject?>> CallSite%d' % (siteargs, i))
         cw.enter_block('get')
         cw.writeline('EnsureCall%dSite();' % i)
 
@@ -540,7 +540,7 @@ def gen_shared_call_sites_properties(cw):
         cw.writeline('Interlocked.CompareExchange(')
         cw.indent()
         cw.writeline('ref _callSite%d,' % i)
-        cw.writeline('CallSite<Func<CallSite, CodeContext, %sobject>>.Create(Invoke(new CallSignature(%d))),' % (siteargs, i))
+        cw.writeline('CallSite<Func<CallSite, CodeContext, %sobject?>>.Create(Invoke(new CallSignature(%d))),' % (siteargs, i))
         cw.writeline('null')
         cw.dedent()
         cw.writeline(');')

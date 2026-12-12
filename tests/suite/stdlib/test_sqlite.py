@@ -26,7 +26,6 @@ def load_tests(loader, standard_tests, pattern):
 
     if is_ironpython:
         failing_tests = [
-            sqlite3.test.dbapi.ConnectionTests('CheckInTransaction'),
             sqlite3.test.dbapi.CursorTests('CheckExecuteArgStringWithZeroByte'),
             sqlite3.test.dbapi.CursorTests('CheckExecuteDictMapping_Mapping'),
             sqlite3.test.dbapi.CursorTests('CheckExecuteManyIterator'),
@@ -68,28 +67,16 @@ def load_tests(loader, standard_tests, pattern):
             sqlite3.test.regression.RegressionTests('CheckCollation'),
             sqlite3.test.regression.RegressionTests('CheckConnectionCall'),
             sqlite3.test.regression.RegressionTests('CheckConnectionConstructorCallCheck'),
-            sqlite3.test.regression.RegressionTests('CheckConvertTimestampMicrosecondPadding'),
             sqlite3.test.regression.RegressionTests('CheckCursorConstructorCallCheck'),
             sqlite3.test.regression.RegressionTests('CheckCursorRegistration'),
             sqlite3.test.regression.RegressionTests('CheckErrorMsgDecodeError'),
             sqlite3.test.regression.RegressionTests('CheckNullCharacter'),
-            sqlite3.test.regression.RegressionTests('CheckOnConflictRollback'),
             sqlite3.test.regression.RegressionTests('CheckRecursiveCursorUse'),
             sqlite3.test.regression.RegressionTests('CheckStrSubclass'),
             sqlite3.test.regression.RegressionTests('CheckTypeMapUsage'),
             sqlite3.test.transactions.TransactionTests('CheckRollbackCursorConsistency'),
-            sqlite3.test.types.SqliteTypeTests('CheckBlob'),
-            sqlite3.test.types.DeclTypesTests('CheckBlob'),
-            sqlite3.test.types.ColNamesTests('CheckColName'),
             sqlite3.test.types.ObjectAdaptationTests('CheckCasterIsUsed'),
-            sqlite3.test.types.BinaryConverterTests('CheckBinaryInputForConverter'),
-            sqlite3.test.types.DateTimeTests('CheckDateTimeSubSeconds'),
-            sqlite3.test.types.DateTimeTests('CheckDateTimeSubSecondsFloatingPoint'),
-            sqlite3.test.types.DateTimeTests('CheckSqlTimestamp'),
-            sqlite3.test.types.DateTimeTests('CheckSqliteDate'),
-            sqlite3.test.types.DateTimeTests('CheckSqliteTimestamp'),
             sqlite3.test.userfunctions.FunctionTests('CheckFuncReturnBlob'),
-            sqlite3.test.userfunctions.FunctionTests('CheckParamBlob'),
             sqlite3.test.userfunctions.FunctionTests('CheckParamLongLong'),
         ]
         if sys.version_info < (3, 6):

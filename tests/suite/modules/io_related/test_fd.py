@@ -290,7 +290,7 @@ class FdTest(IronPythonTestCase):
                 self.assertEqual(file.fileno(), fd)
                 self.assertFalse(file.buffer.raw.closefd)
                 if not (is_cli and os.isatty(fd)):
-                    continue # only IronPython keeps new file objects from closing the console
+                    continue # a new file object does not close a console in IronPython; in CPython, only on Windows
 
                 with open(fd, mode=mode, closefd=True) as file2:
                     self.assertFalse(file2.buffer.raw.closefd)

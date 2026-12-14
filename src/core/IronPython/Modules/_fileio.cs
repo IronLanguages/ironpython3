@@ -70,7 +70,7 @@ namespace IronPython.Modules {
                 this.mode = streams.WriteStream.CanWrite ? streams.ReadStream.CanRead ? "w+" : "w" : "r";
                 _streams = streams;
                 // As in CPython, sys.stdin, sys.stdout and sys.stderr never close their file descriptor, even if redirected
-                _closefd = streams.StreamType is null;
+                _closefd = !streams.IsStandardIOStream();
             }
 
 

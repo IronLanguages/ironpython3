@@ -5,8 +5,12 @@
 """
 Test that frames report their current line.
 
-In IronPython, so far only compiled code does, other than generators and async code, so the test needs code compiled
-up front: -X NoAdaptiveCompilation or -X Debug. test_frame_lineno_debug runs the same tests with -X Debug.
+In IronPython, how a frame publishes its line depends on how its code runs: compiled code that can't suspend, interpreted
+code, and the bodies of generators and async functions each do it their own way. The manifest runs this file with default
+options, where code starts interpreted, test_frame_lineno_compiled with -X NoAdaptiveCompilation, where all code is
+compiled up front, and test_frame_lineno_debug with -X Debug, where the code of this module is compiled with debug symbols.
+
+The tests also run on CPython (checked with 3.6 and 3.12): put src/core/IronPython/Lib on PYTHONPATH for iptest.
 """
 
 import sys
@@ -17,15 +21,6 @@ import warnings
 
 from iptest import IronPythonTestCase, is_cli, run_test
 
-if is_cli:
-    import clr
-    runtime = clr.GetCurrentRuntime()
-    no_adaptive_compilation = runtime.GetLanguageByName('python').Options.NoAdaptiveCompilation
-    debug_mode = runtime.Configuration.DebugMode
-else:
-    no_adaptive_compilation = True
-    debug_mode = False
-
 def caller_line():
     return sys._getframe(1).f_lineno
 
@@ -35,10 +30,33 @@ def first_line(func):
 def identity(obj):
     return obj
 
+def drive(coro):
+    """Drive a coroutine to completion without an event loop."""
+    try:
+        while True:
+            coro.send(None)
+    except StopIteration:
+        pass
+
+class Suspend:
+    """An awaitable that suspends the coroutine that awaits it once."""
+    def __await__(self):
+        yield
+
+def _has_async_generators():
+    ns = {}
+    try:
+        exec("async def agen():\n    yield", ns)
+    except SyntaxError:
+        return False
+    # without .NET async, IronPython makes a coroutine of it
+    return hasattr(ns['agen'](), '__aiter__')
+
+has_async_generators = _has_async_generators()
+
 def module_line_marker(): pass
 module_line = sys._getframe().f_lineno
 
-@unittest.skipUnless(no_adaptive_compilation or debug_mode, 'requires -X NoAdaptiveCompilation or -X Debug')
 class FrameLinenoTest(IronPythonTestCase):
     def test_current_frame(self):
         line = sys._getframe().f_lineno
@@ -82,6 +100,23 @@ class FrameLinenoTest(IronPythonTestCase):
         self.assertIsInstance(lines[0], int)
         self.assertEqual(frame.f_lineno, first_line(self.test_frame_in_other_thread) + 7)
 
+    def test_recursion(self):
+        def recurse(n):
+            if n == 0:
+                frame = sys._getframe()
+                return [frame.f_lineno, frame.f_back.f_lineno, frame.f_back.f_back.f_lineno]
+            return recurse(n - 1)
+
+        start = first_line(recurse)
+        self.assertEqual(recurse(2), [start + 3, start + 4, start + 4])
+
+    def test_loop(self):
+        # the interpreter compiles a loop that runs often enough, and the frame keeps reporting the line from the compiled loop
+        ns = {'sys': sys}
+        exec("lines = set()\nfor i in range(100000):\n    lines.add(sys._getframe().f_lineno)\nlast = sys._getframe().f_lineno", ns)
+        self.assertEqual(ns['lines'], {3})
+        self.assertEqual(ns['last'], 4)
+
     def test_class_body(self):
         class C:
             line = sys._getframe().f_lineno
@@ -91,10 +126,91 @@ class FrameLinenoTest(IronPythonTestCase):
     def test_module(self):
         self.assertEqual(module_line, first_line(module_line_marker) + 1)
 
-    @unittest.skipUnless(no_adaptive_compilation, 'with -X Debug, exec code starts interpreted')
     def test_exec(self):
         ns = {'sys': sys}
         exec('x = 1\nline = sys._getframe().f_lineno', ns)
         self.assertEqual(ns['line'], 2)
+
+    def test_generator(self):
+        def gen():
+            yield sys._getframe().f_lineno
+            yield caller_line()
+
+        start = first_line(gen)
+        self.assertEqual(list(gen()), [start + 1, start + 2])
+
+    def test_generator_suspended(self):
+        def gen():
+            yield 1
+            yield 2
+
+        g = gen()
+        next(g)
+        self.assertEqual(g.gi_frame.f_lineno, first_line(gen) + 1)
+        next(g)
+        self.assertEqual(g.gi_frame.f_lineno, first_line(gen) + 2)
+
+    def test_generator_in_other_thread(self):
+        def gen():
+            yield sys._getframe().f_lineno
+            yield sys._getframe().f_lineno
+
+        g = gen()
+        lines = [next(g)]
+        thread = threading.Thread(target=lambda: lines.append(next(g)))
+        thread.start()
+        thread.join()
+        self.assertEqual(lines, [first_line(gen) + 1, first_line(gen) + 2])
+
+    def test_generator_expression(self):
+        lines = list(sys._getframe().f_lineno for i in range(1))
+        self.assertEqual(lines, [first_line(self.test_generator_expression) + 1])
+
+    def test_generator_with_many_variables(self):
+        # the variables of a generator with this many variables are kept in nested tuples
+        source = "def gen():\n" + "".join("    v%d = %d\n" % (i, i) for i in range(200)) + "    yield sys._getframe().f_lineno\n"
+        ns = {'sys': sys}
+        exec(source, ns)
+        self.assertEqual(list(ns['gen']()), [202])
+
+    def test_coroutine(self):
+        async def coro():
+            lines.append(sys._getframe().f_lineno)
+            await Suspend()
+            lines.append(caller_line())
+
+        lines = []
+        drive(coro())
+        self.assertEqual(lines, [first_line(coro) + 1, first_line(coro) + 3])
+
+    @unittest.skipUnless(has_async_generators, 'requires async generators')
+    def test_async_generator(self):
+        ns = {'sys': sys, 'Suspend': Suspend, 'caller_line': caller_line}
+        exec("async def agen():\n    yield sys._getframe().f_lineno\n    await Suspend()\n    yield caller_line()\n"
+             "async def collect(lines):\n    async for line in agen():\n        lines.append(line)", ns)
+        lines = []
+        drive(ns['collect'](lines))
+        self.assertEqual(lines, [2, 4])
+
+    def test_trace_caller(self):
+        # pdb.set_trace() sets a trace function while frames that aren't traced run, and shows their lines
+        def tracer(frame, event, arg):
+            if frame.f_code is target.__code__ and event == 'call':
+                lines.append(frame.f_back.f_lineno)
+            return tracer
+
+        def target():
+            pass
+
+        def caller():
+            sys.settrace(tracer)
+            try:
+                target()
+            finally:
+                sys.settrace(None)
+
+        lines = []
+        caller()
+        self.assertEqual(lines, [first_line(caller) + 3])
 
 run_test(__name__)

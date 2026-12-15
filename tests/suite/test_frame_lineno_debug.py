@@ -5,7 +5,7 @@
 """
 Run the tests of test_frame_lineno in debug mode, which compiles the code with debug symbols.
 
-The manifest runs this file with -X Debug, and test_frame_lineno itself with -X NoAdaptiveCompilation.
+The manifest runs this file with -X Debug.
 """
 
 from iptest import run_test

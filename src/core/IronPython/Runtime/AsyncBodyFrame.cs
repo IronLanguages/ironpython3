@@ -42,11 +42,11 @@ namespace IronPython.Runtime {
         ///   The body pushes the entry itself, rather than this frame at <see cref="AsyncBodyEventKind.Started"/>, because the entry needs the
         ///   body's own <see cref="CodeContext"/>, and whether the body pushes one at all is decided when it is compiled.
         /// </remarks>
-        internal void PushFrame(CodeContext context, FunctionCode code) {
+        internal void PushFrame(CodeContext context, FunctionCode code, System.Runtime.CompilerServices.IRuntimeVariables? lineNumberHolder) {
             Debug.Assert(_entry is null, "the body of an async function starts only once");
 
             // The entry never keeps a frame object, since the frame's f_back changes whenever the body resumes.
-            var entry = new FunctionStack(context, code);
+            var entry = new FunctionStack(context, code, lineNumberHolder);
             PythonOps.GetFunctionStack().Add(entry);
             _entry = entry;
             _onStack = true;

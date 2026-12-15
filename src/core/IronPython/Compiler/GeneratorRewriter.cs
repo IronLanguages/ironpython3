@@ -701,6 +701,15 @@ namespace IronPython.Compiler {
             return _vars[node];
         }
 
+        protected override Expression VisitRuntimeVariables(RuntimeVariablesExpression node) {
+            // the variables are lifted into the tuple, so read and write them there
+            var indexes = new int[node.Variables.Count];
+            for (int i = 0; i < indexes.Length; i++) {
+                indexes[i] = _vars[node.Variables[i]].Index;
+            }
+            return new DelayedTupleRuntimeVariables(indexes, _tupleExpr, _tupleSize);
+        }
+
         protected override Expression VisitLambda<T>(Expression<T> node) {
             // don't recurse into nested lambdas
             return node;
@@ -1054,6 +1063,100 @@ namespace IronPython.Compiler {
 
         protected override Expression VisitChildren(ExpressionVisitor visitor) {
             return this;
+        }
+    }
+
+    /// <summary>
+    /// Gets the runtime variables of variables lifted into the tuple. Like <see cref="DelayedTupleExpression"/>,
+    /// the node can be created before the size of the tuple is known.
+    /// </summary>
+    internal sealed class DelayedTupleRuntimeVariables : Expression {
+        private readonly int[] _indexes;
+        private readonly StrongBox<int> _tupleSize;
+        private readonly StrongBox<ParameterExpression> _tupleExpr;
+
+        public DelayedTupleRuntimeVariables(int[] indexes, StrongBox<ParameterExpression> tupleExpr, StrongBox<int> tupleSize) {
+            _indexes = indexes;
+            _tupleSize = tupleSize;
+            _tupleExpr = tupleExpr;
+        }
+
+        public override Expression Reduce() {
+            // a single variable, such as the line number of a frame, needs no array of indexes
+            Expression indexes;
+            if (_indexes.Length == 1) {
+                indexes = AstUtils.Constant(_indexes[0]);
+            } else {
+                var items = new Expression[_indexes.Length];
+                for (int i = 0; i < items.Length; i++) {
+                    items[i] = AstUtils.Constant(_indexes[i]);
+                }
+                indexes = Expression.NewArrayInit(typeof(int), items);
+            }
+
+            return Expression.Call(
+                typeof(PythonOps).GetMethod(nameof(PythonOps.GetGeneratorRuntimeVariables), [typeof(MutableTuple), typeof(int), indexes.Type]),
+                _tupleExpr.Value,
+                AstUtils.Constant(_tupleSize.Value),
+                indexes
+            );
+        }
+
+        public sealed override ExpressionType NodeType {
+            get { return ExpressionType.Extension; }
+        }
+
+        public sealed override Type/*!*/ Type {
+            get { return typeof(IRuntimeVariables); }
+        }
+
+        public override bool CanReduce {
+            get {
+                return true;
+            }
+        }
+
+        protected override Expression VisitChildren(ExpressionVisitor visitor) {
+            return this;
+        }
+    }
+
+    /// <summary>
+    /// The runtime variables of variables of a generator body, which are lifted into the tuple of the generator.
+    /// </summary>
+    internal sealed class GeneratorRuntimeVariables : IRuntimeVariables {
+        private readonly MutableTuple _data;
+        private readonly int _size;
+        private readonly int[] _indexes;    // null for the single variable at _index
+        private readonly int _index;
+
+        public GeneratorRuntimeVariables(MutableTuple data, int size, int[] indexes) {
+            _data = data;
+            _size = size;
+            _indexes = indexes;
+        }
+
+        public GeneratorRuntimeVariables(MutableTuple data, int size, int index) {
+            _data = data;
+            _size = size;
+            _index = index;
+        }
+
+        public int Count => _indexes?.Length ?? 1;
+
+        public object this[int index] {
+            get => _data.GetNestedValue(_size, GetTupleIndex(index));
+            set => _data.SetNestedValue(_size, GetTupleIndex(index), value);
+        }
+
+        private int GetTupleIndex(int index) {
+            if (_indexes != null) {
+                return _indexes[index];
+            }
+            if (index != 0) {
+                throw new IndexOutOfRangeException();
+            }
+            return _index;
         }
     }
 

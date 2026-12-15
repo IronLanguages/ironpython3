@@ -8,6 +8,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 using Microsoft.Scripting;
@@ -258,7 +259,8 @@ namespace IronPython.Runtime {
 
         public TraceBackFrame gi_frame {
             get {
-                return new TraceBackFrame(_function.Context, _function.Context.GlobalDict, new PythonDictionary(), gi_code);
+                // the body publishes its line once it has started, and until it finishes
+                return new TraceBackFrame(_function.Context, _function.Context.GlobalDict, new PythonDictionary(), gi_code, back: null, _stackEntry?.LineNumberHolder);
             }
         }
 
@@ -416,11 +418,11 @@ namespace IronPython.Runtime {
         /// <summary>
         ///   Called by the body when it starts, to push its entry on the current thread's frame stack and hand the entry over to the generator.
         /// </summary>
-        internal void PushFrame(CodeContext context, FunctionCode code) {
+        internal void PushFrame(CodeContext context, FunctionCode code, IRuntimeVariables? lineNumberHolder) {
             Debug.Assert(_stackEntry is null, "the body of a generator starts only once");
 
             // The entry never keeps a frame object, since the frame's f_back changes whenever the body resumes.
-            var entry = new FunctionStack(context, code);
+            var entry = new FunctionStack(context, code, lineNumberHolder);
             PythonOps.GetFunctionStack().Add(entry);
             _stackEntry = entry;
         }

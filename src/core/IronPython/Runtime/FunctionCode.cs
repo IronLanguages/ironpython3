@@ -201,7 +201,7 @@ namespace IronPython.Runtime {
 
                                 lock (pyCtx._codeUpdateLock) {
                                     if (context.LanguageContext.EnableTracing == enableTracing) {
-                                        LightThrowTarget = target;
+                                        LightThrowTarget = AddRecursionCheck(pyCtx, target);
                                     }
                                 }
                             } catch (InvalidOperationException ex) {

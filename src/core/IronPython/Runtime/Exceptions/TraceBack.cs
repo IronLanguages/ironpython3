@@ -273,9 +273,12 @@ namespace IronPython.Runtime.Exceptions {
 
             FunctionCode funcCode = _debugProperties.Code;
 #if FEATURE_NET_ASYNC
-            // The frame of a traced async body reports its location but cannot change it.
-            if ((funcCode.Flags & FunctionAttributes.Coroutine) != 0) {
-                throw PythonOps.ValueError("can't jump in an async function or async generator");
+            // The body of an async function or async generator can only jump in a 'line' event, where it is suspended at a line, as in
+            // CPython 3.11. Later versions jump in more events, which IronPython refuses: 3.12 in the 'call' event of a resumption, and
+            // 3.13 in the 'return' event of a suspension.
+            if ((funcCode.Flags & FunctionAttributes.Coroutine) != 0 &&
+                PythonTracebackListener.CurrentTraceEvent != Microsoft.Scripting.Debugging.TraceEventKind.TracePoint) {
+                throw PythonOps.ValueError("can only jump from a 'line' trace event");
             }
 #endif
             Dictionary<int, Dictionary<int, bool>> loopAndFinallyLocations = _debugProperties.LoopAndFinallyLocations;

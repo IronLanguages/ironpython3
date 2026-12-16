@@ -98,6 +98,28 @@ class LocalsRecorder(Recorder):
         self.events.append((event, code.co_name, frame.f_lineno - code.co_firstlineno, values))
 
 
+class Jumper(Recorder):
+    """
+    Recorder that sets f_lineno once, in the first event of the given kind at line jump_from, to line jump_to (both relative to the
+    function's first line). refused tells whether setting f_lineno raised ValueError (None if no such event came).
+    """
+    def __init__(self, event, jump_from, jump_to, *functions):
+        super().__init__(*functions)
+        self.jump = (event, jump_from, jump_to)
+        self.refused = None
+
+    def record(self, frame, event, arg):
+        super().record(frame, event, arg)
+        first = frame.f_code.co_firstlineno
+        event_kind, jump_from, jump_to = self.jump
+        if self.refused is None and event == event_kind and frame.f_lineno - first == jump_from:
+            try:
+                frame.f_lineno = first + jump_to
+                self.refused = False
+            except ValueError:
+                self.refused = True
+
+
 @unittest.skipIf(is_cli and not is_netcoreapp, "tests tracing of the .NET async implementation (FEATURE_NET_ASYNC)")
 class AsyncTraceTest(unittest.TestCase):
 
@@ -384,30 +406,145 @@ class AsyncTraceTest(unittest.TestCase):
         self.assertEqual(out, [1])
         self.assertEqual(log, ["finally"])
 
-    @unittest.skipUnless(is_cli, "an IronPython limitation: CPython can jump in async frames")
-    def test_setting_lineno_is_refused(self):
-        errors = []
-
-        async def coro():
-            x = 1
-            x = 2
+    def test_jump_in_coroutine(self):
+        # As in a synchronous function, a trace function can set f_lineno in a 'line' event, backward or forward, also over an await.
+        # The line jumped to gets no 'line' event.
+        async def inner(x):
             return x
 
-        def tracer(frame, event, arg):
-            if frame.f_code is coro.__code__ and event == "line" and frame.f_lineno == coro.__code__.co_firstlineno + 2:
-                try:
-                    frame.f_lineno += 1
-                except Exception as e:
-                    errors.append(type(e))
-            return tracer
+        async def coro(out):
+            out.append(1)
+            out.append(await inner(2))
+            out.append(3)
+            return out
 
-        sys.settrace(tracer)
-        try:
-            result = drive(coro())
-        finally:
-            sys.settrace(None)
-        self.assertEqual(errors, [ValueError])
-        self.assertEqual(result, 2)
+        cases = [
+            # backward
+            (3, 1, [1, 2, 1, 2, 3], [
+                ("call", "coro", 0), ("line", "coro", 1), ("line", "coro", 2), ("line", "coro", 3),
+                ("line", "coro", 2), ("line", "coro", 3), ("line", "coro", 4), ("return", "coro", 4),
+            ]),
+            # forward
+            (1, 3, [3], [
+                ("call", "coro", 0), ("line", "coro", 1), ("line", "coro", 4), ("return", "coro", 4),
+            ]),
+        ]
+        for jump_from, jump_to, expected_out, expected_events in cases:
+            with self.subTest(jump_from=jump_from, jump_to=jump_to):
+                rec = Jumper("line", jump_from, jump_to, coro)
+                self.assertEqual(rec.drive(coro, []), expected_out)
+                self.assertIs(rec.refused, False)
+                self.assertEqual(rec.events, expected_events)
+
+    def test_jump_in_async_generator(self):
+        # A jump backward over a yield makes the generator yield again; a jump forward over a yield skips it.
+        async def agen(out):
+            out.append(1)
+            yield 2
+            out.append(3)
+            yield 4
+            out.append(5)
+
+        async def consume(out):
+            values = []
+            async for v in agen(out):
+                values.append(v)
+            return values
+
+        cases = [
+            # backward, in the second resumption
+            (3, 1, [2, 2, 4], [1, 1, 3, 5], [
+                ("call", "agen", 0), ("line", "agen", 1), ("line", "agen", 2), ("return", "agen", 2),
+                ("call", "agen", 2), ("line", "agen", 3), ("line", "agen", 2), ("return", "agen", 2),
+                ("call", "agen", 2), ("line", "agen", 3), ("line", "agen", 4), ("return", "agen", 4),
+                ("call", "agen", 4), ("line", "agen", 5), ("return", "agen", 5),
+            ]),
+            # forward
+            (1, 3, [4], [3, 5], [
+                ("call", "agen", 0), ("line", "agen", 1), ("line", "agen", 4), ("return", "agen", 4),
+                ("call", "agen", 4), ("line", "agen", 5), ("return", "agen", 5),
+            ]),
+        ]
+        for jump_from, jump_to, expected_values, expected_out, expected_events in cases:
+            with self.subTest(jump_from=jump_from, jump_to=jump_to):
+                rec = Jumper("line", jump_from, jump_to, agen)
+                out = []
+                self.assertEqual(rec.run(drive, consume(out)), expected_values)
+                self.assertEqual(out, expected_out)
+                self.assertIs(rec.refused, False)
+                self.assertEqual(rec.events, expected_events)
+
+    def test_jump_within_and_out_of_blocks(self):
+        # Jumps into the middle of a try body, an except handler, or a loop body that is running resume there; a jump out of a try body
+        # does not run its finally block.
+        async def try_finally(out):
+            try:
+                out.append(2)
+                out.append(3)
+                out.append(4)
+            finally:
+                out.append(6)
+            out.append(7)
+            return out
+
+        async def try_except(out):
+            try:
+                raise KeyError()
+            except KeyError:
+                out.append(4)
+                out.append(5)
+            return out
+
+        async def loop(out):
+            for i in range(2):
+                out.append(i)
+                out.append(i * 10)
+            return out
+
+        cases = [
+            (try_finally, 4, 2, [2, 3, 2, 3, 4, 6, 7]),
+            (try_finally, 3, 7, [2, 7]),
+            (try_except, 5, 4, [4, 4, 5]),
+            (loop, 3, 2, [0, 0, 0, 1, 10]),
+        ]
+        for coro, jump_from, jump_to, expected_out in cases:
+            with self.subTest(coro=coro.__name__, jump_from=jump_from, jump_to=jump_to):
+                rec = Jumper("line", jump_from, jump_to, coro)
+                self.assertEqual(rec.drive(coro, []), expected_out)
+                self.assertIs(rec.refused, False)
+
+    def test_jump_only_from_line_event(self):
+        # As in CPython, the 'call' event of a new frame cannot jump, nor can an 'exception' event; the body goes on as it would anyway.
+        async def coro(out):
+            try:
+                out.append(2)
+                raise KeyError()
+            except KeyError:
+                out.append(5)
+            return out
+
+        for event, jump_from in (("call", 0), ("exception", 3)):
+            with self.subTest(event=event):
+                rec = Jumper(event, jump_from, 6, coro)
+                self.assertEqual(rec.drive(coro, []), [2, 5])
+                self.assertIs(rec.refused, True)
+
+    @unittest.skipUnless(is_cli, "an IronPython limitation: CPython 3.12 and later can jump in the 'call' event of a resumption")
+    def test_jump_from_resumption_is_refused(self):
+        async def agen():
+            yield 1
+            yield 2
+            yield 3
+
+        async def consume(out):
+            async for v in agen():
+                out.append(v)
+
+        rec = Jumper("call", 1, 3, agen)
+        out = []
+        rec.run(drive, consume(out))
+        self.assertEqual(out, [1, 2, 3])
+        self.assertIs(rec.refused, True)
 
     def test_coroutine_locals(self):
         # The frame shows the parameters, including those the body does not use, and the local variables, with their current values.

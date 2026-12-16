@@ -8,9 +8,15 @@
 
 import sys
 
-from iptest import is_ironpython, generate_suite, run_test
+from iptest import is_ironpython, is_netcoreapp, generate_suite, run_test
 
 import test.test_sys_settrace
+
+if is_ironpython:
+    # asyncio's _UnixSelectorEventLoop.close calls sys.is_finalizing, so without it every async jump test fails on POSIX in loop.close
+    if hasattr(sys, 'is_finalizing'):
+        raise AssertionError("sys.is_finalizing is now defined by IronPython: remove this stand-in")
+    sys.is_finalizing = lambda: False
 
 def load_tests(loader, standard_tests, pattern):
     tests = loader.loadTestsFromModule(test.test_sys_settrace, pattern=pattern)
@@ -40,25 +46,30 @@ def load_tests(loader, standard_tests, pattern):
                 test.test_sys_settrace.JumpTestCase('test_jump_in_nested_finally_2'),
                 test.test_sys_settrace.JumpTestCase('test_jump_in_nested_finally_3'),
                 test.test_sys_settrace.JumpTestCase('test_jump_out_of_with_assignment'), # no line event for the `as x:` continuation line, so the jump never happens
-                # any jump in a coroutine that awaits crashes with IndexError (net10.0 refuses jumps in coroutines)
-                test.test_sys_settrace.JumpTestCase('test_jump_backwards_out_of_async_with_block'),
+                # a forward jump out of an async with block lands back on the async with line, which enters it again
                 test.test_sys_settrace.JumpTestCase('test_jump_forwards_out_of_async_with_block'),
-                test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_with_assignment'),
                 test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_with_block_within_finally_block'),
                 test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_with_block_within_for_block'),
                 test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_with_block_within_with_block'),
-                test.test_sys_settrace.JumpTestCase('test_jump_over_async_for_block_before_else'),
+                test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_with_assignment'), # no line event for the `as x:` continuation line, so the jump never happens
+                # f_lineno doesn't reject jumps into or between async with and async for blocks: ValueError not raised
+                test.test_sys_settrace.JumpTestCase('test_no_jump_backwards_into_async_for_block'),
                 test.test_sys_settrace.JumpTestCase('test_no_jump_backwards_into_async_with_block'),
                 test.test_sys_settrace.JumpTestCase('test_no_jump_between_async_with_blocks'),
                 test.test_sys_settrace.JumpTestCase('test_no_jump_forwards_into_async_for_block'),
                 test.test_sys_settrace.JumpTestCase('test_no_jump_forwards_into_async_with_block'),
                 test.test_sys_settrace.JumpTestCase('test_no_jump_into_async_for_block_before_else'),
+                # f_lineno refuses jumps that CPython allows
                 test.test_sys_settrace.JumpTestCase('test_jump_across_async_with'), # async with is a try/finally: "can't jump into 'finally block'"
-                # no async generators
-                test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_for_block_backwards'),
-                test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_for_block_forwards'),
-                test.test_sys_settrace.JumpTestCase('test_no_jump_backwards_into_async_for_block'),
+                test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_for_block_backwards'), # "can't jump into 'for loop'"
+                test.test_sys_settrace.JumpTestCase('test_jump_out_of_async_for_block_forwards'), # "can't jump into 'for loop'"
             ]
+            if not is_netcoreapp:
+                failing_tests += [
+                    # any jump in a coroutine crashes with IndexError (without FEATURE_NET_ASYNC)
+                    test.test_sys_settrace.JumpTestCase('test_jump_backwards_out_of_async_with_block'),
+                    test.test_sys_settrace.JumpTestCase('test_jump_over_async_for_block_before_else'),
+                ]
 
         skip_tests = []
 

@@ -151,6 +151,8 @@ namespace IronPython.Runtime {
         internal readonly object _codeUpdateLock = new object();
         internal int _codeCount, _nextCodeCleanup = 200;
         private int _recursionLimit = int.MaxValue; // not enforced until set from the options in the constructor
+        private const int StackCheckThreshold = 50; // shallow calls skip the stack check
+        internal int _stackCheckDepth = StackCheckThreshold;
 
         private readonly object _indexBindersLock = new object(); // https://github.com/IronLanguages/ironpython3/issues/1596
 
@@ -370,6 +372,7 @@ namespace IronPython.Runtime {
                 lock (_codeUpdateLock) {
                     bool wasEnforced = _recursionLimit != int.MaxValue;
                     _recursionLimit = value;
+                    _stackCheckDepth = Math.Min(value, StackCheckThreshold);
 
                     if (wasEnforced != (value != int.MaxValue)) {
                         // recursion setting has changed, we need to update all of our

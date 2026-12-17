@@ -6,7 +6,6 @@
 //
 
 using System;
-using Community.CsharpSqlite;
 using IronPython.Runtime;
 using IronPython.Runtime.Exceptions;
 using IronPython.Runtime.Operations;
@@ -90,7 +89,7 @@ namespace IronPython.SQLite
             return CreateThrowable(NotSupportedError, args);
         }
 
-        internal static Exception GetSqliteError(Sqlite3.sqlite3 db, Sqlite3.Vdbe st)
+        internal static Exception GetSqliteError(Sqlite3.sqlite3 db, Sqlite3.sqlite3_stmt st)
         {
             /* SQLite often doesn't report anything useful, unless you reset the statement first */
             if(st != null)

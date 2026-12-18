@@ -3334,6 +3334,80 @@ class ClassTest(IronPythonTestCase):
         self.assertEqual(_C._C__Nested.__name__, '__Nested')
         self.assertEqual(_C().run(), ('__function', '__Local', '__coroutine', 'method', ['_Local__y'], ['_Nested__x']))
 
+    def test_getattr_after_attribute_error_of_descriptor(self):
+        # if getting an attribute raises AttributeError, __getattr__ is called
+        class Descriptor:
+            def __get__(self, instance, owner): raise AttributeError('descriptor')
+
+        class PropertySubclass(property): pass
+
+        class Other:
+            @property
+            def x(self): raise ValueError('other')
+
+        class C:
+            calls = []
+            def __getattr__(self, name):
+                C.calls.append(name)
+                return lambda: 'called ' + name
+            @property
+            def prop(self): raise AttributeError('prop')
+            @property
+            def ok(self): return 'ok'
+            descriptor = Descriptor()
+            subclass = PropertySubclass(lambda self: self.missing_attribute_of_property)
+
+        class Raises:
+            @property
+            def prop(self): raise AttributeError('prop')
+            def __getattr__(self, name): raise AttributeError('getattr ' + name)
+
+        class Properties(Other):
+            def __getattr__(self, name): return 'fallback'
+
+        c = C()
+        for _ in range(2000): # long enough for the binding to be optimized
+            del C.calls[:]
+            self.assertEqual(c.prop(), 'called prop') # the same for a call of the attribute
+            self.assertEqual(c.descriptor(), 'called descriptor')
+            self.assertEqual(c.subclass(), 'called missing_attribute_of_property')
+            self.assertEqual(c.ok, 'ok')
+            self.assertEqual(C.calls, ['prop', 'descriptor', 'missing_attribute_of_property'])
+        del C.calls[:]
+        self.assertEqual(getattr(c, 'prop')(), 'called prop')
+        self.assertEqual(getattr(c, 'prop', None)(), 'called prop')
+        self.assertTrue(hasattr(c, 'prop'))
+        self.assertEqual(C.calls, ['prop'] * 3)
+
+        # another exception is not handled
+        with self.assertRaises(ValueError):
+            Properties().x
+
+        # the error of __getattr__ is the one that is raised
+        for _ in range(100):
+            with self.assertRaises(AttributeError) as cm:
+                Raises().prop
+            self.assertEqual(cm.exception.args, ('getattr prop',))
+            self.assertFalse(hasattr(Raises(), 'prop'))
+
+        # without __getattr__ the original exception is raised
+        class NoGetAttr:
+            @property
+            def prop(self): raise AttributeError('prop')
+        with self.assertRaises(AttributeError) as cm:
+            NoGetAttr().prop
+        self.assertEqual(cm.exception.args, ('prop',))
+
+        # object.__getattribute__ does not return None for a descriptor that raises AttributeError
+        class Delegates:
+            descriptor = Descriptor()
+            def __getattribute__(self, name):
+                return object.__getattribute__(self, name)
+            def __getattr__(self, name): return 'fallback'
+        self.assertEqual(Delegates().descriptor, 'fallback')
+        with self.assertRaises(AttributeError):
+            object.__getattribute__(NoGetAttr(), 'prop')
+
     def test_private_names_in_fstrings(self):
         # https://github.com/IronLanguages/ironpython3/issues/1421
         class C:

@@ -1487,9 +1487,14 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
 
                 if (dt.TryLookupSlot(context, name, out PythonTypeSlot slot)) {
                     if (!hasValue || slot.IsSetDescriptor(context, this)) {
-                        if (slot.TryGetValue(context, instance, this, out object newValue))
+                        // a descriptor without a value, e.g. one that raised AttributeError, makes the attribute missing
+                        if (slot.TryGetValue(context, instance, this, out object newValue)) {
                             value = newValue;
-                        return true;
+                            return true;
+                        }
+
+                        value = null;
+                        return false;
                     }
                 }
             }
@@ -2839,7 +2844,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
                         _func = SlotDict;
                     }
                     break;
-                case OptimizedGetKind.SlotOnly: _func = SlotOnly; break;
+                case OptimizedGetKind.SlotOnly: _func = _getattrSlot != null ? SlotOnlyGetAttr : SlotOnly; break;
                 case OptimizedGetKind.PropertySlot: _func = UserSlot; break;
                 case OptimizedGetKind.UserSlotDict:
                     if (optNames != null) {
@@ -3008,6 +3013,29 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
                 try {
                     return ((PythonTypeUserDescriptorSlot)_slot).GetValue(context, self, ipo.PythonType);
                 } catch (MissingMemberException) {
+                }
+
+                if (_getattrSlot.TryGetValue(context, self, ipo.PythonType, out res)) {
+                    return GetAttr(context, res);
+                }
+
+                return TypeError(site, ipo, context);
+            }
+
+            return Update(site, self, context);
+        }
+
+        public object SlotOnlyGetAttr(CallSite site, object self, CodeContext context) {
+            if (self is IPythonObject ipo && ipo.PythonType.Version == _version && ShouldUseNonOptimizedSite && (object)context.ModuleContext.ExtensionMethods == (object)_extMethods) {
+                _hitCount++;
+
+                object res;
+                try {
+                    if (_slot != null && _slot.TryGetValue(context, self, ipo.PythonType, out res)) {
+                        return res;
+                    }
+                } catch (MissingMemberException) {
+                    // e.g. a property that raised AttributeError
                 }
 
                 if (_getattrSlot.TryGetValue(context, self, ipo.PythonType, out res)) {

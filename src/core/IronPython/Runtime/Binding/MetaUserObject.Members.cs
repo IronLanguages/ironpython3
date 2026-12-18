@@ -104,6 +104,14 @@ namespace IronPython.Runtime.Binding {
                 foundSlot = FindSlot(context, name, sdo, out systemTypeResolution, out extensionMethodResolution);
                 _extensionMethodRestriction = extensionMethodResolution;
 
+                bool hasGetAttr = sdo.PythonType.TryResolveSlot(context, "__getattr__", out _getAttrSlot);
+                if (hasGetAttr && foundSlot != null && !systemTypeResolution && !CatchesAttributeError(foundSlot) && MayRaiseAttributeError(context, foundSlot) &&
+                    TypeCache.Object.TryLookupSlot(context, "__getattribute__", out PythonTypeSlot objectGetAttribute)) {
+                    // a descriptor may raise AttributeError, in which case __getattr__ has to be called;
+                    // this is what the rule for a __getattribute__ does
+                    return BindGetAttribute(objectGetAttribute);
+                }
+
                 if (sdo.PythonType.HasDictionary && (foundSlot == null || !foundSlot.IsSetDescriptor(context, sdo.PythonType))) {
                     MakeDictionaryAccess();
                 }
@@ -124,6 +132,25 @@ namespace IronPython.Runtime.Binding {
 
 
                 return FinishRule();
+            }
+
+            /// <summary>
+            /// The __getattr__ of the type, if any.
+            /// </summary>
+            protected PythonTypeSlot _getAttrSlot;
+
+            /// <summary>
+            /// True if the binding falls back to __getattr__ itself if getting the value of the slot raises AttributeError.
+            /// </summary>
+            protected virtual bool CatchesAttributeError(PythonTypeSlot slot) => false;
+
+            private static bool MayRaiseAttributeError(CodeContext context, PythonTypeSlot slot) {
+                if (slot is PythonProperty) return true;
+                if (slot is PythonTypeUserDescriptorSlot userSlot) {
+                    PythonType type = DynamicHelpers.GetPythonType(userSlot.Value);
+                    return !type.IsSystemType && type.TryResolveSlot(context, "__get__", out _);
+                }
+                return false;
             }
 
             protected abstract void MakeTypeError();
@@ -239,6 +266,9 @@ namespace IronPython.Runtime.Binding {
                 PerfTrack.NoteEvent(PerfTrack.Categories.BindingTarget, "User GetAttribute");
                 return Invoke(MakeGetAttributeRule(_bindingInfo, Value, foundSlot, _codeContext));
             }
+
+            // the rule for a property handles it
+            protected override bool CatchesAttributeError(PythonTypeSlot slot) => slot.GetType() == typeof(PythonProperty);
 
             protected override void MakeGetAttrAccess(PythonTypeSlot getattr) {
                 _resolution += "GetAttr ";
@@ -382,6 +412,26 @@ namespace IronPython.Runtime.Binding {
                     ParameterExpression tmpGetter = Ast.Variable(typeof(object), "tmpGet");
                     _bindingInfo.Body.AddVariable(tmpGetter);
 
+                    Expression getValue = Ast.Dynamic(
+                        PythonContext.GetPythonContext(_bindingInfo.Action).InvokeOne,
+                        typeof(object),
+                        Ast.Constant(PythonContext.GetPythonContext(_bindingInfo.Action).SharedContext),
+                        tmpGetter,
+                        _bindingInfo.Self
+                    );
+
+                    if (_getAttrSlot != null) {
+                        // if the getter raises AttributeError then __getattr__ is called
+                        getValue = AstUtils.Try(getValue).Catch(
+                            typeof(MissingMemberException),
+                            Ast.Condition(
+                                MakeGetAttrTestAndGet(_bindingInfo, GetWeakSlot(_getAttrSlot)),
+                                MakeGetAttrCall(_bindingInfo, _codeContext),
+                                Ast.Rethrow(typeof(object))
+                            )
+                        );
+                    }
+
                     _bindingInfo.Body.FinishCondition(
                         Ast.Block(
                             Ast.Assign(tmpGetter, getter),
@@ -390,15 +440,7 @@ namespace IronPython.Runtime.Binding {
                                     tmpGetter,
                                     Ast.Constant(null)
                                 ),
-                                Invoke(
-                                    Ast.Dynamic(
-                                        PythonContext.GetPythonContext(_bindingInfo.Action).InvokeOne,
-                                        typeof(object),
-                                        Ast.Constant(PythonContext.GetPythonContext(_bindingInfo.Action).SharedContext),
-                                        tmpGetter,
-                                        _bindingInfo.Self
-                                    )
-                                ),
+                                Invoke(getValue),
                                 _binder.Throw(Ast.Call(typeof(PythonOps).GetMethod(nameof(PythonOps.UnreadableProperty))), typeof(object))
                             )
                         )
@@ -525,6 +567,11 @@ namespace IronPython.Runtime.Binding {
 
                 }
                 _slot = foundSlot;
+
+                if (foundSlot is PythonProperty) {
+                    // getting a property always succeeds, but its getter can raise AttributeError, in which case __getattr__ is called
+                    _getattrSlot = _getAttrSlot;
+                }
             }
             
             public FastBindResult<Func<CallSite, object, CodeContext, object>> GetBinding(CodeContext context, string name) {
@@ -636,6 +683,9 @@ namespace IronPython.Runtime.Binding {
             protected override void MakeGetAttrAccess(PythonTypeSlot getattr) {
                 _getattrSlot = getattr;
             }
+
+            // the optimized binding for a descriptor handles it; a property is never bound here because getting it always succeeds
+            protected override bool CatchesAttributeError(PythonTypeSlot slot) => true;
         }
 
         private class GetBinderHelper : MetaGetBinderHelper {

@@ -1,7 +1,7 @@
 {
     "framework": {
         "name": "Microsoft.NETCore.App",
-        "version": "8.0.0"
+        "version": "10.0.0"
     },
     "configProperties": {
         "Microsoft.NETCore.DotNetHostPolicy.SetAppPaths": true

@@ -139,10 +139,10 @@ Copy-Item -Path (Join-Path $unzipDir "lib") -Destination $Path -Recurse
 # Prepare startup scripts
 if ($Framework -notlike "net4*") {
     $ipyPath = Join-Path $Path "ipy.ps1"
-    Set-Content -Path $ipyPath -Value @'
+    Set-Content -Path $ipyPath -Value (@'
 #!/usr/bin/env pwsh
 dotnet (Join-Path $PSScriptRoot ipy.dll) @args
-'@
+'@ -replace "`r")
     if ($PSVersionTable.PSEdition -eq "Desktop" -or $IsWindows) {
         $ipyPath = Join-Path $Path "ipy.bat"
     Set-Content -Path $ipyPath -Value @'
@@ -156,12 +156,12 @@ dotnet (Join-Path $PSScriptRoot ipy.dll) @args
     }
 } elseif ($IsMacOS -or $IsLinux) { # Mono
     $ipyPath = Join-Path $Path "ipy"
-    Set-Content -Path $ipyPath -Value @'
+    Set-Content -Path $ipyPath -Value (@'
 #!/bin/sh
 BASEDIR=$(dirname "$0")
 ABS_PATH=$(cd "$BASEDIR"; pwd)
 mono "$ABS_PATH/ipy.exe" "$@"
-'@
+'@ -replace "`r")
     chmod +x $ipyPath
 }
 

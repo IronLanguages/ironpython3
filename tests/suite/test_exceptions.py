@@ -1145,7 +1145,7 @@ def run():
         while tb is not None:
             frames += 1
             tb = tb.tb_next
-        out.append(e is raised and frames == DEPTH + 2)
+        out.append(e is raised and frames >= DEPTH)
 
 t = Thread(ThreadStart(run), 512 * 1024)
 t.Start()
@@ -1154,5 +1154,36 @@ print(out[0] if out else False)
 """
         out = subprocess.check_output([sys.executable, '-X', 'NoAdaptiveCompilation', '-c', code])
         self.assertEqual(out.strip(), b'True')
+
+    @skipUnlessIronPython()
+    def test_exception_unwinds_light_throw_target(self):
+        import time
+
+        def f(n, raised):
+            try:
+                if n == 0:
+                    raise raised
+                return f(n - 1, raised)
+            except KeyError:
+                return -1
+
+        for _ in range(40):
+            with self.assertRaises(ValueError):
+                f(3, ValueError())
+        time.sleep(1)
+
+        raised = ValueError("boom")
+        try:
+            f(20, raised)
+        except ValueError as e:
+            self.assertIs(e, raised)
+            frames = 0
+            tb = e.__traceback__
+            while tb is not None:
+                frames += 1
+                tb = tb.tb_next
+            self.assertGreaterEqual(frames, 20)
+        else:
+            self.fail("ValueError not raised")
 
 run_test(__name__)

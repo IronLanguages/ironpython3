@@ -533,7 +533,7 @@ namespace IronPython.Compiler.Ast {
             );
             MSAst.Expression rethrow = Ast.IfThen(
                 Ast.NotEqual(pending, AstUtils.Constant(null, typeof(Exception))),
-                Ast.Call(AstMethods.RethrowDeferredException, pending)
+                new DeferredRethrowExpression(pending)
             );
             MSAst.Expression clearPending = Ast.Assign(pending, AstUtils.Constant(null, typeof(Exception)));
 

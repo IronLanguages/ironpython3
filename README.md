@@ -47,7 +47,7 @@ eng.Execute(@"
 def greetings(name):
     return 'Hello ' + name.title() + '!'
 ", scope);
-dynamic greetings = scope.GetVariable("greetings");
+var greetings = scope.GetVariable("greetings");
 System.Console.WriteLine(greetings("world"));
 ```
 This example assumes that `IronPython` has been added to the C# project as a NuGet package.
@@ -98,41 +98,41 @@ For usage in PowerShell, you can install using the Install-IronPython.ps1 within
 ```pwsh
 & ([scriptblock]::Create((iwr `
     -Uri 'https://raw.githubusercontent.com/IronLanguages/ironpython3/main/eng/scripts/Install-IronPython.ps1').Content)) `
-    -Path "~/ipyenv/v3.4.2"
+    -Path "~/ipyenv/v3.4.3"
 
 # Optionally, ensure pip:
-# & "~/ipyenv/v3.4.2/ipy" -m ensurepip
+# & "~/ipyenv/v3.4.3/ipy" -m ensurepip
 ```
 
 Once installed, you can start using IronPython directly in PowerShell!
 
 To use the ipy shim, you can use:
 ```pwsh
-& "~/ipyenv/v3.4.2/Enter-IronPythonEnvironment.ps1"
+& "~/ipyenv/v3.4.3/Enter-IronPythonEnvironment.ps1"
 
 ipy -c "print('Hello from IronPython!')"
 ```
 
 ... or to use IronPython embedded in PowerShell, you can use:
 ```pwsh
-Import-Module "~/ipyenv/v3.4.2/IronPython.dll"
+Import-Module "~/ipyenv/v3.4.3/IronPython.dll"
 
 $engine = & {
     $engine = [IronPython.Hosting.Python]::CreateEngine()
 
     # You need to add the correct paths, as IronPython will use PowerShell's installation path by default
     $paths = $engine.GetSearchPaths()
-    $paths.Add("$(Resolve-Path "~/ipyenv/v3.4.2/lib")")
-    $paths.Add("$(Resolve-Path "~/ipyenv/v3.4.2/lib/site-packages")")
+    $paths.Add("$(Resolve-Path "~/ipyenv/v3.4.3/lib")")
+    $paths.Add("$(Resolve-Path "~/ipyenv/v3.4.3/lib/site-packages")")
 
     # To use `wpf` and `sqlite3` you have to add the DLLs search path
     # - the [IronPython.SQLite] and [IronPython.WPF] powershell namespaces will become available on python import
-    $paths.Add("$(Resolve-Path "~/ipyenv/v3.4.2/DLLs")")
+    $paths.Add("$(Resolve-Path "~/ipyenv/v3.4.3/DLLs")")
 
     # or if you prefer to have the powershell namespaces early, you can use:
     # - just note, you will have to initialize _sqlite3 (see further down the script)
-    # Import-Module "~/ipyenv/v3.4.2/DLLs/IronPython.SQLite.dll"
-    # Import-Module "~/ipyenv/v3.4.2/DLLs/IronPython.WPF.dll"
+    # Import-Module "~/ipyenv/v3.4.3/DLLs/IronPython.SQLite.dll"
+    # Import-Module "~/ipyenv/v3.4.3/DLLs/IronPython.WPF.dll"
 
     $engine.SetSearchPaths($paths)
 

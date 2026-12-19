@@ -14,24 +14,24 @@
 
     With a one-liner, install latest over the web:
 
-    PS>& ([scriptblock]::Create((iwr 'https://raw.githubusercontent.com/IronLanguages/ironpython3/main/eng/scripts/Install-IronPython.ps1').Content)) -Path ~/ipyenv/v3.4.2
+    PS>& ([scriptblock]::Create((iwr 'https://raw.githubusercontent.com/IronLanguages/ironpython3/main/eng/scripts/Install-IronPython.ps1').Content)) -Path ~/ipyenv/v3.4.3
 
-    The official binaries are downloaded from GitHub to the current directory, unzipped, and then the installation proceeds using the script from the unzipped directory. IronPython is installed into ~/ipyenv/v3.4.2
-
-.EXAMPLE
-
-    PS>Invoke-WebRequest -Uri https://github.com/IronLanguages/ironpython3/releases/download/v3.4.2/IronPython.3.4.2.zip -OutFile IronPython.3.4.2.zip
-    PS>Expand-Archive -Path IronPython.3.4.2.zip -DestinationPath IronPython-unzipped
-    PS>./IronPython-unzipped/scripts/Install-IronPython -Path ~/ipyenv/v3.4.2
-
-    The official binaries are downloaded from GitHub to the current directory, unzipped, and then the installation proceeds using the script from the unzipped directory. IronPython is installed into ~/ipyenv/v3.4.2
+    The official binaries are downloaded from GitHub to the current directory, unzipped, and then the installation proceeds using the script from the unzipped directory. IronPython is installed into ~/ipyenv/v3.4.3
 
 .EXAMPLE
 
-    PS>Invoke-WebRequest -Uri https://github.com/IronLanguages/ironpython3/releases/download/v3.4.2/IronPython.3.4.2.zip -OutFile IronPython.3.4.2.zip
-    PS>Install-IronPython -Path ~/ipyenv/v3.4.2 -ZipFile IronPython.3.4.2.zip -Framework net462 -Force
+    PS>Invoke-WebRequest -Uri https://github.com/IronLanguages/ironpython3/releases/download/v3.4.3/IronPython.3.4.3.zip -OutFile IronPython.3.4.3.zip
+    PS>Expand-Archive -Path IronPython.3.4.3.zip -DestinationPath IronPython-unzipped
+    PS>./IronPython-unzipped/scripts/Install-IronPython -Path ~/ipyenv/v3.4.3
 
-    The official binaries are downloaded from GitHub to the current directory and then the installation proceeds using the downloaded zip file. IronPython is installed into ~/ipyenv/v3.4.2, overwriting any previous installation in that location. IronPython binaries running on .NET Framework 4.6.2 are used during the installation.
+    The official binaries are downloaded from GitHub to the current directory, unzipped, and then the installation proceeds using the script from the unzipped directory. IronPython is installed into ~/ipyenv/v3.4.3
+
+.EXAMPLE
+
+    PS>Invoke-WebRequest -Uri https://github.com/IronLanguages/ironpython3/releases/download/v3.4.3/IronPython.3.4.3.zip -OutFile IronPython.3.4.3.zip
+    PS>Install-IronPython -Path ~/ipyenv/v3.4.3 -ZipFile IronPython.3.4.3.zip -Framework net462 -Force
+
+    The official binaries are downloaded from GitHub to the current directory and then the installation proceeds using the downloaded zip file. IronPython is installed into ~/ipyenv/v3.4.3, overwriting any previous installation in that location. IronPython binaries running on .NET Framework 4.6.2 are used during the installation.
     This example assumes that the installation script is in a directory on the search path ($env:PATH).
 
 .EXAMPLE
@@ -84,16 +84,16 @@ if (-not $ZipFile) {
     } else {
         Try {
             $zipUrl = (Invoke-RestMethod "https://api.github.com/repos/IronLanguages/ironpython3/releases/latest").assets |
-                Where-Object -Property name -Like "IronPython.3.*.zip" | 
+                Where-Object -Property name -Like "IronPython.3.*.zip" |
                 Select-Object -ExpandProperty browser_download_url
-        
+
             $downloadPath = "$([System.IO.Path]::GetTempPath())$([guid]::NewGuid()).zip"
             Invoke-WebRequest -Uri $zipUrl -OutFile $downloadPath | Out-Null
-            
+
             if (-not (Test-Path -PathType Leaf $downloadPath)) {
                 throw
             }
-            
+
             $downloaded = $true
             $ZipFile = $downloadPath
         } Catch {
@@ -123,12 +123,12 @@ if (Test-Path $Path) {
 if (-not $unzipDir) {
     $unzipDir = Join-Path $Path "unzipped"
     Expand-Archive -Path $ZipFile -DestinationPath $unzipDir
-    
+
     # Cleanup temporary files
     if ($downloaded) {
         Remove-Item -Path $ZipFile
     }
-    
+
     $unzipped = $true
 }
 
@@ -139,10 +139,10 @@ Copy-Item -Path (Join-Path $unzipDir "lib") -Destination $Path -Recurse
 # Prepare startup scripts
 if ($Framework -notlike "net4*") {
     $ipyPath = Join-Path $Path "ipy.ps1"
-    Set-Content -Path $ipyPath -Value @'
+    Set-Content -Path $ipyPath -Value (@'
 #!/usr/bin/env pwsh
 dotnet (Join-Path $PSScriptRoot ipy.dll) @args
-'@
+'@ -replace "`r")
     if ($PSVersionTable.PSEdition -eq "Desktop" -or $IsWindows) {
         $ipyPath = Join-Path $Path "ipy.bat"
     Set-Content -Path $ipyPath -Value @'
@@ -156,12 +156,12 @@ dotnet (Join-Path $PSScriptRoot ipy.dll) @args
     }
 } elseif ($IsMacOS -or $IsLinux) { # Mono
     $ipyPath = Join-Path $Path "ipy"
-    Set-Content -Path $ipyPath -Value @'
+    Set-Content -Path $ipyPath -Value (@'
 #!/bin/sh
 BASEDIR=$(dirname "$0")
 ABS_PATH=$(cd "$BASEDIR"; pwd)
 mono "$ABS_PATH/ipy.exe" "$@"
-'@
+'@ -replace "`r")
     chmod +x $ipyPath
 }
 

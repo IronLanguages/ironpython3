@@ -82,6 +82,14 @@ namespace IronPython.Runtime {
         /// </remarks>
         internal static TraceBackFrame CurrentTraceFrame => _currentTraceFrame;
 
+        [ThreadStatic]
+        private static Debugging.TraceEventKind _currentTraceEvent;
+
+        /// <summary>
+        ///   The kind of the event of <see cref="CurrentTraceFrame"/>.
+        /// </summary>
+        internal static Debugging.TraceEventKind CurrentTraceEvent => _currentTraceEvent;
+
 #if PROFILE_SUPPORT
         internal void SetProfile(TracebackDelegate traceDispatch) {
             _traceDispatch = traceDispatch;
@@ -204,8 +212,10 @@ namespace IronPython.Runtime {
             bool traceDispatchThrew = true;
             _inTraceBack = true;
             TraceBackFrame outerTraceFrame = _currentTraceFrame;
+            Debugging.TraceEventKind outerTraceEvent = _currentTraceEvent;
             if (kind != Debugging.TraceEventKind.FrameExit) {
                 _currentTraceFrame = pyFrame;
+                _currentTraceEvent = kind;
             }
             try {
                 TracebackDelegate dlg = traceDispatch(pyFrame, traceEvent, args);
@@ -214,6 +224,7 @@ namespace IronPython.Runtime {
             } finally {
                 _inTraceBack = false;
                 _currentTraceFrame = outerTraceFrame;
+                _currentTraceEvent = outerTraceEvent;
                 if (traceDispatchThrew) {
                     // We're matching CPython's behavior here.  If the trace dispatch throws any exceptions
                     // we don't re-enable tracebacks.  We need to leave the trace callback in place though

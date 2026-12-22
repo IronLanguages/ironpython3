@@ -261,7 +261,7 @@ class StdConsoleTest(IronPythonTestCase):
             f.write("from System import Environment\nprint('Boo!')\nEnvironment.Exit(27)\n")
 
         with IronPythonVariableContext("IRONPYTHONSTARTUP", tmpscript):
-            self.TestCommandLine((), None, 27)
+            self.TestCommandLine(("-i",), None, 27)
 
             tmpscript2 = os.path.join(self.tmpdir, "something.py")
             with open(tmpscript2, "w") as f:
@@ -274,7 +274,7 @@ class StdConsoleTest(IronPythonTestCase):
                 f.write("import sys\nprint('Boo!')\nsys.exit(42)\n")
 
         with IronPythonVariableContext("IRONPYTHONSTARTUP", tmpscript3):
-            self.TestCommandLine((), None, 42)
+            self.TestCommandLine(("-i",), None, 42)
 
         os.unlink(tmpscript)
         os.unlink(tmpscript2)
@@ -367,7 +367,7 @@ AssertionError
     @skipUnlessIronPython()
     def test_logo(self):
         from iptest.console_util import IronPythonInstance
-        i = IronPythonInstance(sys.executable, sys.exec_prefix, "")
+        i = IronPythonInstance(sys.executable, sys.exec_prefix, "-i")
         self.assertEqual(i.proc.Start(), True)
         i.reader = i.proc.StandardOutput
         x = i.EatToPrompt()
@@ -461,6 +461,49 @@ sys.exit(42)"""
 
         # it should not matter if relative path is given with \ or /
         self.TestCommandLine((zipname.replace('\\', '/'),), zipname + "\\__main__.py\n__main__\n", 0)
+
+class StdinTest(IronPythonTestCase):
+    """Test how the console treats a redirected stdin."""
+
+    script = 'import sys\nif True:\n    print(sys.argv)\n\nprint(__name__, __file__)\n'
+
+    def run_stdin(self, args, script, env=None):
+        import subprocess
+        p = subprocess.Popen([sys.executable] + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        out, err = p.communicate(script.encode())
+        return p.returncode, out.decode().replace("\r\n", "\n"), err.decode().replace("\r\n", "\n")
+
+    def test_script(self):
+        self.assertEqual(self.run_stdin([], self.script), (0, "['']\n__main__ <stdin>\n", ""))
+        self.assertEqual(self.run_stdin(["-"], self.script), (0, "['-']\n__main__ <stdin>\n", ""))
+        self.assertEqual(self.run_stdin(["-", "a"], self.script), (0, "['-', 'a']\n__main__ <stdin>\n", ""))
+
+    def test_script_reads_stdin(self):
+        # the script consumes stdin to EOF before running
+        self.assertEqual(self.run_stdin([], "import sys\nprint(repr(sys.stdin.read()))\nprint(2)\n"), (0, "''\n2\n", ""))
+
+    def test_script_error(self):
+        exitcode, out, err = self.run_stdin([], "print(1)\n1/0\nprint(2)\n")
+        self.assertEqual((exitcode, out), (1, "1\n"))
+        self.assertIn('File "<stdin>", line 2, in <module>', err)
+        self.assertIn("ZeroDivisionError", err)
+
+    def test_script_exit(self):
+        self.assertEqual(self.run_stdin([], "import sys\nsys.exit(3)\nprint(1)\n"), (3, "", ""))
+
+    def test_inspect_variable(self):
+        # unlike -i, the environment variable does not make stdin interactive
+        env = dict(os.environ, IRONPYTHONINSPECT="1", PYTHONINSPECT="1")
+        self.assertEqual(self.run_stdin([], self.script, env), (0, "['']\n__main__ <stdin>\n", ""))
+
+    def test_interactive(self):
+        for args in (["-i"], ["-i", "-"]):
+            exitcode, out, err = self.run_stdin(args, "import sys\nif True:\n    print(sys.argv)\n\n")
+            self.assertEqual(exitcode, 0)
+            # CPython writes the prompts to stderr, IronPython to stdout
+            self.assertIn(">>> ", out + err)
+            self.assertIn("... ", out + err)
+            self.assertIn("[{}]\n".format(", ".join(repr(a) for a in args[1:] or [""])), out)
 
 run_test(__name__)
 

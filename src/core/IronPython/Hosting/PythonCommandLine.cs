@@ -122,6 +122,12 @@ namespace IronPython.Hosting {
                 return 0;
             }
 
+            // Like CPython, read a non-interactive stdin as a script, unless -i requests the interactive loop.
+            // Unlike -i, IRONPYTHONINSPECT does not make stdin interactive, so it does not enter the loop afterwards either.
+            if (Options.Command == null && Options.FileName == null && !IsStdinInteractive) {
+                return RunStdin();
+            }
+
             int result = base.Run();
 
             // Check if IRONPYTHONINSPECT was set during execution
@@ -652,6 +658,10 @@ namespace IronPython.Hosting {
             }
 
             // classic file
+            return RunMainModule(fileName, PythonContext.CreateFileUnit(fileName, PythonContext.DefaultEncoding));
+        }
+
+        private int RunMainModule(string/*!*/ fileName, SourceUnit/*!*/ sourceUnit) {
             ScriptCode compiledCode;
             ModuleOptions modOpt = ModuleOptions.Optimized | ModuleOptions.ModuleBuiltins;
             if (Options.SkipFirstSourceLine) {
@@ -661,7 +671,7 @@ namespace IronPython.Hosting {
             PythonModule module = PythonContext.CompileModule(
                 fileName,
                 "__main__",
-                PythonContext.CreateFileUnit(fileName, PythonContext.DefaultEncoding),
+                sourceUnit,
                 modOpt,
                 out compiledCode);
             PythonContext.PublishModule("__main__", module);
@@ -678,6 +688,44 @@ namespace IronPython.Hosting {
             }
 
             return 0;
+        }
+
+        #endregion
+
+        #region Stdin
+
+        /// <summary>
+        /// Whether stdin is read by the interactive loop rather than run as a script.
+        /// </summary>
+        /// <remarks>
+        /// Mirrors CPython's <c>stdin_is_interactive</c>: stdin is a terminal, or -i was given.
+        /// </remarks>
+        private bool IsStdinInteractive => !System.Console.IsInputRedirected || PythonContext.PythonOptions.Inspect;
+
+        private int RunStdin() {
+            int result = 1;
+            if (Options.HandleExceptions) {
+                try {
+                    result = RunStdinWorker();
+                } catch (Exception e) {
+                    UnhandledException(e);
+                }
+            } else {
+                result = RunStdinWorker();
+            }
+
+            return result;
+        }
+
+        private int RunStdinWorker() {
+            const string fileName = "<stdin>";
+
+            // The whole module is compiled before it runs, so stdin is consumed to EOF, as in CPython.
+            var input = new MemoryStream();
+            PythonContext.DomainManager.SharedIO.InputStream.CopyTo(input);
+            var contentProvider = new MemoryStreamContentProvider(PythonContext, input.ToArray(), fileName);
+
+            return RunMainModule(fileName, PythonContext.CreateSourceUnit(contentProvider, fileName, SourceCodeKind.File));
         }
 
         #endregion

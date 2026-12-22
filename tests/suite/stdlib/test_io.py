@@ -132,7 +132,6 @@ def load_tests(loader, standard_tests, pattern):
                 test.test_io.CBufferedRandomTest('test_readinto1_array'),
                 test.test_io.CBufferedRandomTest('test_readinto_array'),
                 test.test_io.CTextIOWrapperTest('test_illegal_encoder'),
-                test.test_io.CTextIOWrapperTest('test_issue25862'),
                 test.test_io.CTextIOWrapperTest('test_read_byteslike'),
                 test.test_io.PyTextIOWrapperTest('test_illegal_encoder'),
                 test.test_io.PyTextIOWrapperTest('test_read_byteslike'),

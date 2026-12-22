@@ -331,9 +331,12 @@ namespace IronPython.Compiler.Ast {
             MSAst.Expression function = MakeFunctionExpression();
             return GlobalParent.AddDebugInfoAndVoid(
                 AssignValue(Parent.GetVariableExpression(PythonVariable), function),
-                new SourceSpan(GlobalParent.IndexToLocation(StartIndex), GlobalParent.IndexToLocation(HeaderIndex))
+                StatementSpan
             );
         }
+
+        // The span of the sequence point of the statement: from its start to the end of its header.
+        private SourceSpan StatementSpan => new SourceSpan(GlobalParent.IndexToLocation(StartIndex), Header);
 
         /// <summary>
         /// Returns an expression which creates the function object.
@@ -454,7 +457,18 @@ namespace IronPython.Compiler.Ast {
 
             var variable = Parent.GetVariableExpression(PythonVariable);
 
+            // The same sequence point as in Reduce. A loop that the interpreter compiles reduces the statement again, and finds the line of
+            // its sequence point only among those that the interpreter recorded (see LoopCompiler in the DLR).
+            SourceSpan span = StatementSpan;
+            if (span.IsValid) {
+                compiler.Compile(Ast.DebugInfo(GlobalParent.Document, span.Start.Line, span.Start.Column, span.End.Line, span.End.Column));
+            }
+
             CompileAssignment(compiler, variable, CreateFunctionInstructions);
+
+            if (span.IsValid) {
+                compiler.Compile(Ast.ClearDebugInfo(GlobalParent.Document));
+            }
         }
 
         private void CreateFunctionInstructions(LightCompiler compiler) {

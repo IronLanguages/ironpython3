@@ -69,6 +69,10 @@ def identity(obj):
 def caller_line():
     return sys._getframe(1).f_lineno
 
+def record_caller_line(lines, value=True):
+    lines.add(sys._getframe(1).f_lineno)
+    return value
+
 def loop():
     lines = set()
     for i in range(10):
@@ -102,6 +106,31 @@ def frame_after_loop():
         frame = sys._getframe()
     return identity(frame)
 
+# compiled code reports the last line of the body here, since the condition doesn't store its line
+def while_condition():
+    lines = set()
+    i = 0
+    while record_caller_line(lines, i < 10):
+        i += 1
+    return lines
+
+# compiled code reports the if here, since the test of the elif doesn't store its line
+def elif_test():
+    lines = set()
+    for i in range(10):
+        if i < 0:
+            pass
+        elif record_caller_line(lines):
+            pass
+    return lines
+
+def default_in_loop():
+    lines = set()
+    for i in range(10):
+        def f(arg=record_caller_line(lines)):
+            pass
+    return lines
+
 def line(func, offset):
     return func.__code__.co_firstlineno + offset
 
@@ -115,6 +144,12 @@ result = caller_in_loop()
 assert result == {line(caller_in_loop, 3)}, result
 result = frame_after_loop().f_lineno
 assert result == line(frame_after_loop, 3), result
+result = while_condition()
+assert result == {line(while_condition, 3)}, result
+result = elif_test()
+assert result == {line(elif_test, 5)}, result
+result = default_in_loop()
+assert result == {line(default_in_loop, 3)}, result
 
 def module_loop_marker(): pass
 module_lines = set()

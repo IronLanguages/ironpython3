@@ -4597,10 +4597,16 @@ namespace IronPython.Runtime.Operations {
         }
 
         /// <summary>
-        ///   Pushes the frame of compiled code that can't suspend, which publishes its current line through the entry, where the variable of
-        ///   the line isn't a local on the stack: where dynamic code isn't supported, and <see cref="LambdaExpression.Compile()"/> interprets
-        ///   the code.
+        ///   Pushes the frame of code that can't suspend, which publishes its current line through the entry, where the variable of the line
+        ///   isn't a local on the stack: compiled code where dynamic code isn't supported, and <see cref="LambdaExpression.Compile()"/>
+        ///   interprets the code.
         /// </summary>
+        /// <remarks>
+        ///   Interpreted code calls this method only as a fallback, where it can't publish its interpreted frame with
+        ///   <see cref="PushFrame(CodeContext, FunctionCode, InterpretedFrame, int)"/>: when something other than the interpreter reduces
+        ///   the push of the interpreted frame, or the variable of the line isn't a local of the interpreted lambda (see
+        ///   InterpretedPushFrameExpression in Node.cs). The interpreter then keeps the variable in a box, which the runtime variables read.
+        /// </remarks>
         /// <param name="lineNumberHolder">The runtime variables of the variable that holds the current line of the code.</param>
         public static List<FunctionStack> PushFrame(CodeContext/*!*/ context, FunctionCode function, IRuntimeVariables lineNumberHolder) {
             List<FunctionStack> stack = GetFunctionStack();

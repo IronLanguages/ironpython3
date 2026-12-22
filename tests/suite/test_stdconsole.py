@@ -467,9 +467,9 @@ class StdinTest(IronPythonTestCase):
 
     script = 'import sys\nif True:\n    print(sys.argv)\n\nprint(__name__, __file__)\n'
 
-    def run_stdin(self, args, script, env=None):
+    def run_stdin(self, args, script):
         import subprocess
-        p = subprocess.Popen([sys.executable] + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        p = subprocess.Popen([sys.executable] + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         out, err = p.communicate(script.encode())
         return p.returncode, out.decode().replace("\r\n", "\n"), err.decode().replace("\r\n", "\n")
 
@@ -493,8 +493,12 @@ class StdinTest(IronPythonTestCase):
 
     def test_inspect_variable(self):
         # unlike -i, the environment variable does not make stdin interactive
-        env = dict(os.environ, IRONPYTHONINSPECT="1", PYTHONINSPECT="1")
-        self.assertEqual(self.run_stdin([], self.script, env), (0, "['']\n__main__ <stdin>\n", ""))
+        # set through os.environ, as env=dict(os.environ) would lack IRONPYTHONPATH set by the test host
+        from test import support
+        with support.EnvironmentVarGuard() as env:
+            env.set("IRONPYTHONINSPECT", "1")
+            env.set("PYTHONINSPECT", "1")
+            self.assertEqual(self.run_stdin([], self.script), (0, "['']\n__main__ <stdin>\n", ""))
 
     def test_interactive(self):
         for args in (["-i"], ["-i", "-"]):

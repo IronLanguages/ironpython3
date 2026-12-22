@@ -456,6 +456,11 @@ namespace IronPython.Modules {
 
                 long ofs = checked((long)offset);
 
+                if (ofs == 0 && origin == SeekOrigin.Current) {
+                    // on .NET Framework, Seek always makes a system call, Position only if the handle is exposed
+                    return _streams.ReadStream.Position;
+                }
+
                 if (ofs < 0 && ClrModule.IsMono && origin == SeekOrigin.Current) {
                     // Mono does not support negative offsets with SeekOrigin.Current
                     // so we need to calculate the absolute offset

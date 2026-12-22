@@ -879,32 +879,21 @@ namespace IronPython.Modules {
             public override Bytes peek(CodeContext/*!*/ context, int length = 0) {
                 _checkClosed();
 
-                if (length <= 0 || length > _bufSize) {
-                    length = _bufSize;
-                }
-
                 lock (this) {
-                    return PeekNoLock(context, length);
+                    return PeekNoLock(context);
                 }
             }
 
-            private Bytes PeekNoLock(CodeContext/*!*/ context, int length) {
-                int bufLen = _readBuf.Count - _readBufPos;
-                byte[] bytes = new byte[length];
-
-                if (length <= bufLen) {
-                    Array.Copy(_readBuf.UnsafeByteArray, _readBufPos, bytes, 0, length);
-                    return Bytes.Make(bytes);
+            /// <summary>
+            /// Returns the buffered data, doing a single raw read to fill the buffer if it's empty.
+            /// </summary>
+            private Bytes PeekNoLock(CodeContext/*!*/ context) {
+                if (_readBufPos == _readBuf.Count) {
+                    _readBufPos = 0;
+                    _readBuf = CallRawRead(context, _bufSize) ?? Bytes.Empty;
                 }
-
-                var next = CallRawRead(context, length - _readBuf.Count + _readBufPos) ?? Bytes.Empty;
-
-                if (TryResetReadBuf(out Bytes res)) {
-                    _readBuf = res + next;
-                } else {
-                    _readBuf = next;
-                }
-                return _readBuf;
+                GC.KeepAlive(this);
+                return _readBufPos == 0 ? _readBuf : Bytes.Make(_readBuf.AsSpan().Slice(_readBufPos).ToArray());
             }
 
             public override Bytes read1(CodeContext/*!*/ context, int length = 0) {
@@ -1433,6 +1422,7 @@ namespace IronPython.Modules {
             private int _bufSize;
             private Bytes _readBuf;
             private int _readBufPos;
+            private BigInteger _readBufStart; // position of _readBuf in the raw stream, only valid if it's not empty
             private List<byte> _writeBuf;
 
             internal static BufferedRandom Create(CodeContext/*!*/ context,
@@ -1618,7 +1608,7 @@ namespace IronPython.Modules {
                     }
 
                     while (remaining > 0) {
-                        _readBuf = (Bytes)_inner.read(context, _bufSize) ?? Bytes.Empty;
+                        FillReadBuf(context);
                         if (_readBuf.Count == 0) {
                             break;
                         }
@@ -1644,28 +1634,22 @@ namespace IronPython.Modules {
                 _checkClosed();
 
                 flush(context);
-                if (length <= 0 || length > _bufSize) {
-                    length = _bufSize;
-                }
 
                 lock (this) {
-                    return PeekNoLock(context, length);
+                    return PeekNoLock(context);
                 }
             }
 
-            private Bytes PeekNoLock(CodeContext/*!*/ context, int length) {
-                int bufLen = _readBuf.Count - _readBufPos;
-                byte[] bytes = new byte[length];
-
-                if (length <= bufLen) {
-                    Array.Copy(_readBuf.UnsafeByteArray, _readBufPos, bytes, 0, length);
-                    return Bytes.Make(bytes);
+            /// <summary>
+            /// Returns the buffered data, doing a single raw read to fill the buffer if it's empty.
+            /// </summary>
+            private Bytes PeekNoLock(CodeContext/*!*/ context) {
+                if (_readBufPos == _readBuf.Count) {
+                    _readBufPos = 0;
+                    FillReadBuf(context);
                 }
-
-                Bytes next = (Bytes)_inner.read(context, length - _readBuf.Count + _readBufPos) ?? Bytes.Empty;
-                _readBuf = ResetReadBuf() + next;
                 GC.KeepAlive(this);
-                return _readBuf;
+                return _readBufPos == 0 ? _readBuf : Bytes.Make(_readBuf.AsSpan().Slice(_readBufPos).ToArray());
             }
 
             public override Bytes read1(CodeContext/*!*/ context, int length = 0) {
@@ -1683,6 +1667,23 @@ namespace IronPython.Modules {
             }
 
             #region Private implementation details
+
+            private void UndoReadAhead(CodeContext/*!*/ context) {
+                if (_readBuf.Count > 0) {
+                    _inner.seek(context, _readBufPos - _readBuf.Count, 1);
+                    ResetReadBuf();
+                }
+            }
+
+            private void FillReadBuf(CodeContext/*!*/ context) {
+                // the raw stream may have been moved since the last read, so always ask for its position
+                BigInteger start = _inner.seek(context, 0, 1);
+                if (start < 0) {
+                    throw InvalidPosition(start);
+                }
+                _readBuf = (Bytes)_inner.read(context, _bufSize) ?? Bytes.Empty;
+                _readBufStart = start;
+            }
 
             private Bytes ResetReadBuf() {
                 Bytes res;
@@ -1708,17 +1709,10 @@ namespace IronPython.Modules {
             public override BigInteger write(CodeContext/*!*/ context, object buf) {
                 _checkClosed("write to closed file");
 
-                // undo any read-ahead
-                if (_readBuf.Count > 0) {
-                    lock (this) {
-                        _inner.seek(context, _readBufPos - _readBuf.Count, 1);
-                        ResetReadBuf();
-                    }
-                }
-
                 using var buffer = Converter.Convert<IBufferProtocol>(buf).GetBuffer();
                 var bytes = buffer.AsReadOnlySpan();
                 lock (this) {
+                    UndoReadAhead(context);
                     if (_writeBuf.Count > _bufSize) {
                         FlushNoLock(context);
                     }
@@ -1800,13 +1794,19 @@ namespace IronPython.Modules {
                 lock (this) {
                     FlushNoLock(context);
 
-                    // undo any read-ahead
-                    if (_readBuf.Count > 0) {
-                        _inner.seek(context, _readBufPos - _readBuf.Count, 1);
+                    // fast-path to seek within the buffer
+                    if (whenceInt != 2 && _readBuf.Count > 0) {
+                        BigInteger newPos = whenceInt == 0 ? pos - _readBufStart : _readBufPos + pos;
+                        if (newPos >= 0 && newPos < _readBuf.Count) {
+                            _readBufPos = (int)newPos;
+                            GC.KeepAlive(this);
+                            return _readBufStart + newPos;
+                        }
                     }
 
-                    pos = _inner.seek(context, pos, whence);
-                    ResetReadBuf();
+                    UndoReadAhead(context);
+
+                    pos = _inner.seek(context, pos, whenceInt);
                     if (pos < 0) {
                         throw PythonOps.OSError("seek() returned invalid position");
                     }
@@ -1818,6 +1818,7 @@ namespace IronPython.Modules {
             public override BigInteger truncate(CodeContext/*!*/ context, object pos = null) {
                 lock (this) {
                     FlushNoLock(context);
+                    UndoReadAhead(context);
                     if (pos == null) {
                         pos = tell(context);
                     }

@@ -3408,6 +3408,20 @@ class ClassTest(IronPythonTestCase):
         with self.assertRaises(AttributeError):
             object.__getattribute__(NoGetAttr(), 'prop')
 
+        # a property without a getter raises AttributeError too
+        class NoGetter:
+            x = property(None, lambda self, v: None)
+            y = property()
+            def __getattr__(self, name): return 'fallback ' + name
+
+        n = NoGetter()
+        for _ in range(2000):
+            self.assertEqual(n.x, 'fallback x')
+            self.assertEqual(n.y, 'fallback y')
+            self.assertEqual(n.x.upper(), 'FALLBACK X')
+            self.assertEqual(getattr(n, 'x', None), 'fallback x')
+            self.assertTrue(hasattr(n, 'x'))
+
     def test_private_names_in_fstrings(self):
         # https://github.com/IronLanguages/ironpython3/issues/1421
         class C:

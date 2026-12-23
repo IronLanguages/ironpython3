@@ -412,16 +412,23 @@ namespace IronPython.Runtime.Binding {
                     ParameterExpression tmpGetter = Ast.Variable(typeof(object), "tmpGet");
                     _bindingInfo.Body.AddVariable(tmpGetter);
 
-                    Expression getValue = Ast.Dynamic(
-                        PythonContext.GetPythonContext(_bindingInfo.Action).InvokeOne,
-                        typeof(object),
-                        Ast.Constant(PythonContext.GetPythonContext(_bindingInfo.Action).SharedContext),
-                        tmpGetter,
-                        _bindingInfo.Self
+                    Expression getValue = Ast.Condition(
+                        Ast.NotEqual(
+                            tmpGetter,
+                            Ast.Constant(null)
+                        ),
+                        Ast.Dynamic(
+                            PythonContext.GetPythonContext(_bindingInfo.Action).InvokeOne,
+                            typeof(object),
+                            Ast.Constant(PythonContext.GetPythonContext(_bindingInfo.Action).SharedContext),
+                            tmpGetter,
+                            _bindingInfo.Self
+                        ),
+                        _binder.Throw(Ast.Call(typeof(PythonOps).GetMethod(nameof(PythonOps.UnreadableProperty))), typeof(object))
                     );
 
                     if (_getAttrSlot != null) {
-                        // if the getter raises AttributeError then __getattr__ is called
+                        // if the property has no getter, or if the getter raises AttributeError, then __getattr__ is called
                         getValue = AstUtils.Try(getValue).Catch(
                             typeof(MissingMemberException),
                             Ast.Condition(
@@ -435,14 +442,7 @@ namespace IronPython.Runtime.Binding {
                     _bindingInfo.Body.FinishCondition(
                         Ast.Block(
                             Ast.Assign(tmpGetter, getter),
-                            Ast.Condition(
-                                Ast.NotEqual(
-                                    tmpGetter,
-                                    Ast.Constant(null)
-                                ),
-                                Invoke(getValue),
-                                _binder.Throw(Ast.Call(typeof(PythonOps).GetMethod(nameof(PythonOps.UnreadableProperty))), typeof(object))
-                            )
+                            Invoke(getValue)
                         )
                     );
                     return;

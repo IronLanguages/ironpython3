@@ -8,12 +8,12 @@
 using System;
 using System.Collections;
 using System.Diagnostics;
-using Community.CsharpSqlite;
 using IronPython.Runtime;
 using IronPython.Runtime.Operations;
 using IronPython.Runtime.Types;
 
-using sqlite3_stmt = Community.CsharpSqlite.Sqlite3.Vdbe;
+using sqlite3_stmt = IronPython.SQLite.Sqlite3.sqlite3_stmt;
+
 
 namespace IronPython.SQLite
 {
@@ -52,7 +52,7 @@ namespace IronPython.SQLite
 
             this.st = null;
             string tail = null;
-            if(Sqlite3.sqlite3_prepare(this.db, this.sql, -1, ref this.st, ref tail) != Sqlite3.SQLITE_OK /*TODO: || too much sql */)
+            if(Sqlite3.sqlite3_prepare(this.db, this.sql, ref this.st, ref tail) != Sqlite3.SQLITE_OK /*TODO: || too much sql */)
             {
                 Sqlite3.sqlite3_finalize(st);
                 this.st = null;
@@ -62,26 +62,6 @@ namespace IronPython.SQLite
             this.Tail = tail;
         }
 
-        private Statement(Sqlite3.sqlite3 db, sqlite3_stmt stmt, string operation, string tail)
-        {
-            this.uniqueid = Guid.NewGuid();
-
-            this.db = db;
-            this.sql = operation;
-
-            this.st = stmt;
-            this.Tail = tail;
-        }
-
-        ~Statement()
-        {
-            if(this.st != null)
-            {
-                Sqlite3.sqlite3_finalize(this.st);
-            }
-
-            this.st = null;
-        }
 
         private StatementType _type = StatementType.Unknown;
         public StatementType StatementType
@@ -170,26 +150,30 @@ namespace IronPython.SQLite
             if(arg == null)
                 rc = Sqlite3.sqlite3_bind_null(st, index);
             else if(arg is int)
-                rc = Sqlite3.sqlite3_bind_int(st, index, (int)arg);
+                rc = Sqlite3.sqlite3_bind_int64(st, index, (int)arg);
             else if(arg is bool)
-                rc = Sqlite3.sqlite3_bind_int(st, index, (bool)arg ? 1 : 0);
+                rc = Sqlite3.sqlite3_bind_int64(st, index, (bool)arg ? 1 : 0);
             else if(arg is long)
                 rc = Sqlite3.sqlite3_bind_int64(st, index, (long)arg);
-            else if (arg is System.Numerics.BigInteger)
-                rc = Sqlite3.sqlite3_bind_int64(st, index, (long)((System.Numerics.BigInteger)arg));
+            else if(arg is System.Numerics.BigInteger bigint)
+            {
+                if(bigint < long.MinValue || bigint > long.MaxValue)
+                    throw PythonOps.OverflowError("Python int too large to convert to SQLite INTEGER");
+                rc = Sqlite3.sqlite3_bind_int64(st, index, (long)bigint);
+            }
             else if(arg is float)
                 rc = Sqlite3.sqlite3_bind_double(st, index, (float)arg);
             else if(arg is double)
                 rc = Sqlite3.sqlite3_bind_double(st, index, (double)arg);
             else if(arg is string)
-                rc = Sqlite3.sqlite3_bind_text(st, index, (string)arg, -1, Sqlite3.SQLITE_TRANSIENT);
+                rc = Sqlite3.sqlite3_bind_text(st, index, (string)arg);
             else if(arg is byte[])
-                rc = Sqlite3.sqlite3_bind_blob(this.st, index, (byte[])arg, -1, Sqlite3.SQLITE_TRANSIENT);
+                rc = Sqlite3.sqlite3_bind_blob(this.st, index, (byte[])arg);
             else if(arg is IBufferProtocol bufferProtocol)
             {
                 // bytes, bytearray, memoryview...
                 using IPythonBuffer buffer = bufferProtocol.GetBuffer();
-                rc = Sqlite3.sqlite3_bind_blob(this.st, index, buffer.AsReadOnlySpan().ToArray(), -1, Sqlite3.SQLITE_TRANSIENT);
+                rc = Sqlite3.sqlite3_bind_blob(this.st, index, buffer.AsReadOnlySpan());
             }
             else
                 throw PythonSQLite.MakeInterfaceError("Unable to bind parameter {0} - unsupported type {1}".Format(index, arg.GetType()));
@@ -237,7 +221,16 @@ namespace IronPython.SQLite
 
         public int RawStep()
         {
-            return Util.Step(st);
+            try
+            {
+                return Util.Step(st);
+            }
+            catch(Exception)
+            {
+                // a callback raised an exception, and the statement has been reset
+                this.in_use = false;
+                throw;
+            }
         }
 
         public int SqliteFinalize()
@@ -286,14 +279,12 @@ namespace IronPython.SQLite
             sqlite3_stmt new_st = null;
             string tail = null;
 
-            int rc = Sqlite3.sqlite3_prepare(this.db, this.sql, -1, ref new_st, ref tail);
+            int rc = Sqlite3.sqlite3_prepare(this.db, this.sql, ref new_st, ref tail);
             if(rc == Sqlite3.SQLITE_OK)
             {
-                Statement new_stmt = new Statement(this.st.db, new_st, this.sql, tail);
-                new_stmt.BindParameters(context, parameters);
-
                 Sqlite3.sqlite3_finalize(this.st);
                 this.st = new_st;
+                this.BindParameters(context, parameters);
             }
 
             return rc;

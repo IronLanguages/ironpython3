@@ -1571,7 +1571,7 @@ namespace IronPython.Modules {
                 }
             }
 
-            private Bytes ReadNoLock(CodeContext/*!*/ context, int length) {
+            private Bytes ReadNoLock(CodeContext/*!*/ context, int length, bool read1 = false) {
                 if (length == 0) {
                     return Bytes.Empty;
                 }
@@ -1633,6 +1633,7 @@ namespace IronPython.Modules {
                             remaining = 0;
                             break;
                         }
+                        if (read1) break;
                     }
                     GC.KeepAlive(this);
                     return Bytes.Concat(chunks, length - remaining);
@@ -1676,8 +1677,8 @@ namespace IronPython.Modules {
                 }
 
                 lock (this) {
-                    PeekNoLock(context, 1);
-                    return ReadNoLock(context, Math.Min(length, _readBuf.Count - _readBufPos));
+                    int bufLen = _readBuf.Count - _readBufPos;
+                    return ReadNoLock(context, bufLen > 0 ? Math.Min(length, bufLen) : length, read1: true);
                 }
             }
 
@@ -2197,6 +2198,10 @@ namespace IronPython.Modules {
                     flush(context);
                 }
 
+                if (_seekable) {
+                    // otherwise the text can't be read again
+                    SetDecodedChars(string.Empty);
+                }
                 _nextInput = null;
                 if (_decoder != null) {
                     PythonOps.Invoke(context, _decoder, "reset");
@@ -2276,11 +2281,11 @@ namespace IronPython.Modules {
 
                         Bytes decodeBuffer;
                         if (typedDecoder != null) {
-                            typedDecoder.GetState(context, out decodeBuffer, out _decodeFlags);
+                            typedDecoder.GetState(context, out decodeBuffer, out _);
                         } else {
                             PythonTuple tuple = (PythonTuple)PythonOps.Invoke(context, decoder, "getstate");
                             decodeBuffer = GetBytes(tuple[0], "getstate");
-                            _decodeFlags = Converter.ConvertToInt32(tuple[1]);
+                            Converter.ConvertToInt32(tuple[1]); // validate the flags
                         }
 
                         if ((decodeBuffer == null || decodeBuffer.Count == 0) && charsDecoded <= skip) {

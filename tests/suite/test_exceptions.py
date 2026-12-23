@@ -1145,7 +1145,7 @@ def run():
         while tb is not None:
             frames += 1
             tb = tb.tb_next
-        out.append(e is raised and frames >= DEPTH)
+        out.append(e is raised and frames == DEPTH + 2)
 
 t = Thread(ThreadStart(run), 512 * 1024)
 t.Start()
@@ -1182,7 +1182,7 @@ print(out[0] if out else False)
             while tb is not None:
                 frames += 1
                 tb = tb.tb_next
-            self.assertGreaterEqual(frames, 20)
+            self.assertEqual(frames, 22)
         else:
             self.fail("ValueError not raised")
 

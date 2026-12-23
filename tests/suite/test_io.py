@@ -142,6 +142,19 @@ class BufferedRandomTest(unittest.TestCase):
         self.assertEqual(f.seek(80), 80)
         self.assertEqual(f.read(2), self.data[80:82])
 
+    @unittest.skipUnless(is_cli, "CPython writes to the wrong position")
+    def test_seek_within_buffer_after_raw_seek(self):
+        raw = CountingRaw(self.data)
+        f = io.BufferedRandom(raw, 64)
+        f.read(10)
+        raw.seek(120)
+        self.assertEqual(f.seek(5), 5)
+        self.assertEqual(f.tell(), 5)
+        f.write(b"abc")
+        self.assertEqual(f.tell(), 8)
+        f.flush()
+        self.assertEqual(raw._b.getvalue(), self.data[:5] + b"abc" + self.data[8:])
+
     def test_seek_after_raw_seek_before_fill(self):
         def before_first_read(raw, f):
             raw.seek(100)

@@ -1797,7 +1797,9 @@ namespace IronPython.Modules {
                     // fast-path to seek within the buffer
                     if (whenceInt != 2 && _readBuf.Count > 0) {
                         BigInteger newPos = whenceInt == 0 ? pos - _readBufStart : _readBufPos + pos;
-                        if (newPos >= 0 && newPos < _readBuf.Count) {
+                        // the raw stream may have been moved, tell and write need it to be at the end of the buffer
+                        // (CPython trusts its cached position instead, so a write after this can go to the wrong place)
+                        if (newPos >= 0 && newPos < _readBuf.Count && _inner.tell(context) == _readBufStart + _readBuf.Count) {
                             _readBufPos = (int)newPos;
                             GC.KeepAlive(this);
                             return _readBufStart + newPos;

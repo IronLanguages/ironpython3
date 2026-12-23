@@ -1038,8 +1038,9 @@ namespace IronPython.Runtime {
             }
 
             // If the filename is __init__.py then this is the initialization code
-            // for a package and we need to set the __path__ variable appropriately
-            if (fileName != null && Path.GetFileName(fileName) == "__init__.py") {
+            // for a package and we need to set the __path__ variable appropriately.
+            // A name with invalid path chars, like "<stdin>", is not a file; .NET Framework's GetFileName would throw on it.
+            if (fileName != null && fileName.IndexOfAny(Path.GetInvalidPathChars()) == -1 && Path.GetFileName(fileName) == "__init__.py") {
                 string dirname = Path.GetDirectoryName(fileName);
                 string dir_path = DomainManager.Platform.GetFullPath(dirname);
                 moduleContext.Globals["__path__"] = PythonOps.MakeList(dir_path);

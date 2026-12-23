@@ -659,6 +659,7 @@ class CodecTest(IronPythonTestCase):
         ute = UnicodeTranslateError("abcdefgh", 2, 6, "translating testing purposes")
         unicode_data = "ab\xff\u20ac\U0001f40d\0\t\r\nz"
         uee_unicode = UnicodeEncodeError('dummy', unicode_data, 2, len(unicode_data), "encoding testing purposes")
+        ute_unicode = UnicodeTranslateError(unicode_data, 2, len(unicode_data), "translating testing purposes")
 
         strict = codecs.lookup_error('strict')
         self.assertEqual(strict, codecs.strict_errors)
@@ -692,10 +693,11 @@ class CodecTest(IronPythonTestCase):
 
         backslashreplace = codecs.lookup_error('backslashreplace')
         self.assertEqual(backslashreplace, codecs.backslashreplace_errors)
-        self.assertRaisesRegex(TypeError, "don't know how to handle UnicodeDecodeError in error callback", backslashreplace, ude)
+        self.assertEqual(backslashreplace(ude), (r"\x64\x65", 5))
         self.assertEqual(backslashreplace(uee), (r"\x63\x64\x65\x66", 6))
-        self.assertRaisesRegex(TypeError, "don't know how to handle UnicodeTranslateError in error callback", backslashreplace, ute)
+        self.assertEqual(backslashreplace(ute), (r"\x63\x64\x65\x66", 6))
         self.assertEqual(backslashreplace(uee_unicode), (r"\xff\u20ac\U0001f40d\x00\x09\x0d\x0a\x7a", uee_unicode.end))
+        self.assertEqual(backslashreplace(ute_unicode), (r"\xff\u20ac\U0001f40d\x00\x09\x0d\x0a\x7a", ute_unicode.end))
 
         xmlcharrefreplace = codecs.lookup_error('xmlcharrefreplace')
         self.assertEqual(xmlcharrefreplace, codecs.xmlcharrefreplace_errors)
@@ -703,6 +705,30 @@ class CodecTest(IronPythonTestCase):
         self.assertEqual(xmlcharrefreplace(uee), ("&#99;&#100;&#101;&#102;", 6))
         self.assertRaisesRegex(TypeError, "don't know how to handle UnicodeTranslateError in error callback", xmlcharrefreplace, ute)
         self.assertEqual(xmlcharrefreplace(uee_unicode), ("&#255;&#8364;&#128013;&#0;&#9;&#13;&#10;&#122;", uee_unicode.end))
+
+    def test_decode_backslashreplace(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1452
+        for encoding, data, expected in [
+            ('ascii', b"a\x80\xffb", r"a\x80\xffb"),
+            ('utf-8', b"\x80", r"\x80"),
+            ('utf-8', b"a\xf0\x9f\x90b", r"a\xf0\x9f\x90b"),          # interrupted sequence
+            ('utf-8', b"\xe2\x82\xac\xe2\x82", "\u20ac" r"\xe2\x82"), # truncated sequence
+            ('utf-8', b"\xed\xa0\x80", r"\xed\xa0\x80"),              # surrogate
+            ('utf-16-le', b"a\0\x3d\xd8b\0", r"a\x3d\xd8b"),          # lone high surrogate
+            ('utf-16-be', b"\0a\xd8\x3d\0", r"a\xd8\x3d\x00"),        # lone high surrogate, truncated data
+            ('utf-32-le', b"a\0\0\0\xff\xff\xff\xff", r"a\xff\xff\xff\xff"),
+            ('unicode-escape', br"a\x0", r"a\x5c\x78\x30"),
+        ]:
+            with self.subTest(encoding=encoding, data=data):
+                self.assertEqual(data.decode(encoding, 'backslashreplace'), expected)
+                self.assertEqual(bytearray(data).decode(encoding, 'backslashreplace'), expected)
+
+        self.assertEqual(codecs.charmap_decode(b"\0\1\2", 'backslashreplace', {0: 'a', 1: None}), (r"a\x01\x02", 3))
+        self.assertEqual(codecs.charmap_decode(b"\0\1\2", 'backslashreplace', "a\ufffe"), (r"a\x01\x02", 3))
+
+        # these handlers do not support decoding
+        for errors in ['xmlcharrefreplace', 'namereplace']:
+            self.assertRaises(UnicodeDecodeError, b"\x80".decode, 'utf-8', errors)
 
     def test_error_handlers_surrogateescape(self):
         surrogateescape = codecs.lookup_error('surrogateescape')

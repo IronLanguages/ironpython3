@@ -20,6 +20,30 @@ dynamic greetings = scope.GetVariable("greetings");
 System.Console.WriteLine(greetings("world"));
 ```
 
+### Using the Python Standard Library
+
+To import modules from the Python Standard Library (such as `json`, `os`, or `re`), install the `IronPython.StdLib` NuGet package alongside `IronPython`. It copies the standard library into a `lib` folder in your build output directory, which `Python.CreateEngine()` adds to `sys.path` relative to the entry assembly.
+
+If the `lib` folder is in another location (or in hosts where the entry assembly location is unavailable, such as plugins, test runners, or single-file apps), add the path explicitly with `ScriptEngine.SetSearchPaths`:
+
+```cs
+using System;
+using System.IO;
+using IronPython.Hosting;
+
+var engine = Python.CreateEngine();
+var searchPaths = engine.GetSearchPaths();
+searchPaths.Add(Path.Combine(AppContext.BaseDirectory, "lib"));
+engine.SetSearchPaths(searchPaths);
+
+engine.Execute(@"
+import json
+print(json.dumps({'greeting': 'Hello, world!'}))
+");
+```
+
+You can also point `searchPaths.Add(...)` at a standalone IronPython `lib` directory or a `.zip` archive of the standard library.
+
 ## Differences with CPython
 
 While compatibility with CPython is one of our main goals with IronPython 3, there are still some differences that may cause issues. See [Differences from CPython](https://github.com/IronLanguages/ironpython3/wiki/Differences-from-CPython) for details.

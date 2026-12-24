@@ -19,7 +19,7 @@ New Features
 
 Other Language Changes
 ======================
-- [ ] Added the `"namereplace"` error handlers. The `"backslashreplace"` error handlers now work with decoding and translating.
+- [x] Added the `"namereplace"` error handlers. The `"backslashreplace"` error handlers now work with decoding and translating.
 - [ ] The `-b` option now affects comparisons of `bytes` with `int`.
 - [ ] New Kazakh `kz1048` and Tajik `koi8_t` codecs.
 - [ ] Property docstrings are now writable. This is especially useful for `collections.namedtuple()` docstrings.

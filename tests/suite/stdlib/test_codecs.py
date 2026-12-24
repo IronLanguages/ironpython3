@@ -56,23 +56,16 @@ def load_tests(loader, standard_tests, pattern):
             ]
         if sys.version_info >= (3, 6):
             failing_tests += [
-                test.test_codecs.ASCIITest('test_decode_error'), # https://github.com/IronLanguages/ironpython3/issues/1452
                 test.test_codecs.CP65001Test('test_readline'), # code_page_decode issue - e.g. codecs.code_page_decode(65001, b'\xe3\x81')
-                test.test_codecs.CharmapTest('test_decode_with_int2int_map'), # https://github.com/IronLanguages/ironpython3/issues/1452
-                test.test_codecs.CharmapTest('test_decode_with_int2str_map'), # https://github.com/IronLanguages/ironpython3/issues/1452
-                test.test_codecs.CharmapTest('test_decode_with_string_map'), # https://github.com/IronLanguages/ironpython3/issues/1452
                 test.test_codecs.EscapeDecodeTest('test_escape'), # AssertionError: DeprecationWarning not triggered
-                test.test_codecs.TypesTest('test_unicode_escape'), # https://github.com/IronLanguages/ironpython3/issues/1452
                 test.test_codecs.UTF16BETest('test_lone_surrogates'), # https://github.com/IronLanguages/ironpython3/issues/252
                 test.test_codecs.UTF16LETest('test_lone_surrogates'), # https://github.com/IronLanguages/ironpython3/issues/252
                 test.test_codecs.UTF16Test('test_lone_surrogates'), # https://github.com/IronLanguages/ironpython3/issues/252
                 test.test_codecs.UTF32BETest('test_lone_surrogates'), # https://github.com/IronLanguages/ironpython3/issues/252
                 test.test_codecs.UTF32LETest('test_lone_surrogates'), # https://github.com/IronLanguages/ironpython3/issues/252
                 test.test_codecs.UTF32Test('test_lone_surrogates'), # https://github.com/IronLanguages/ironpython3/issues/252
-                test.test_codecs.UTF8SigTest('test_decode_error'), # https://github.com/IronLanguages/ironpython3/issues/1452
                 test.test_codecs.UTF8SigTest('test_lone_surrogates'), # https://github.com/IronLanguages/ironpython3/issues/252
                 test.test_codecs.UTF8SigTest('test_surrogatepass_handler'), # https://github.com/IronLanguages/ironpython3/issues/252
-                test.test_codecs.UTF8Test('test_decode_error'), # https://github.com/IronLanguages/ironpython3/issues/1452
                 test.test_codecs.UTF8Test('test_lone_surrogates'), # https://github.com/IronLanguages/ironpython3/issues/252
                 test.test_codecs.UTF8Test('test_surrogatepass_handler'), # https://github.com/IronLanguages/ironpython3/issues/252
                 test.test_codecs.UnicodeEscapeTest('test_escape_decode'), # AssertionError: DeprecationWarning not triggered

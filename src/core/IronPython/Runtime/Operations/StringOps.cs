@@ -1878,12 +1878,12 @@ namespace IronPython.Runtime.Operations {
             PythonEncoding? pe = null; // to avoid downcasting later
             switch (errors) {
                 case null:
-                case "backslashreplace":
                 case "xmlcharrefreplace":
                 case "namereplace":
                 case "strict": e = setFallback(e, new ExceptionFallback(e is UTF8Encoding)); break;
                 case "replace": e = setFallback(e, ReplacementFallback); break;
                 case "ignore": e = setFallback(e, new DecoderReplacementFallback(string.Empty)); break;
+                case "backslashreplace": e = setFallback(e, new BackslashDecoderReplaceFallback()); break;
                 case "surrogateescape": e = pe = new PythonSurrogateEscapeEncoding(e); break;
                 case "surrogatepass": e = pe = new PythonSurrogatePassEncoding(e); break;
                 default: e = pe = new PythonErrorHandlerEncoding(context, e, errors); break;
@@ -2492,6 +2492,44 @@ namespace IronPython.Runtime.Operations {
             }
         }
 
+        private class BackslashDecoderReplaceFallback : DecoderFallback {
+            private class BackslashReplaceFallbackBuffer : DecoderFallbackBuffer {
+                private string _chars = string.Empty;
+                private int _index;
+
+                public override bool Fallback(byte[] bytesUnknown, int index) {
+                    // the value of index is not used because it is not reliable for all encodings
+                    _chars = BackslashEscapeBytes(bytesUnknown, 0, bytesUnknown.Length);
+                    _index = 0;
+                    return _chars.Length > 0;
+                }
+
+                public override char GetNextChar() => _index < _chars.Length ? _chars[_index++] : char.MinValue;
+
+                public override bool MovePrevious() {
+                    if (_index > 0) {
+                        _index--;
+                        return true;
+                    }
+                    return false;
+                }
+
+                public override int Remaining => _chars.Length - _index;
+            }
+
+            public override DecoderFallbackBuffer CreateFallbackBuffer() => new BackslashReplaceFallbackBuffer();
+
+            public override int MaxCharCount => 16; // "\xNN" for each byte of an invalid sequence of up to 4 bytes
+        }
+
+        private static string BackslashEscapeBytes(IList<byte> bytes, int start, int end) {
+            var sb = new StringBuilder(4 * (end - start));
+            for (int i = start; i < end; i++) {
+                sb.AppendFormat("\\x{0:x2}", bytes[i]);
+            }
+            return sb.ToString();
+        }
+
         private class XmlCharRefEncoderReplaceFallback : EncoderFallback {
             private class XmlCharRefEncoderReplaceFallbackBuffer : EncoderFallbackBuffer {
                 private readonly List<char> _buffer = new List<char>();
@@ -2696,22 +2734,36 @@ namespace IronPython.Runtime.Operations {
 
         private static object BackslashReplaceErrors(object unicodeError) {
             switch (unicodeError) {
-                case PythonExceptions._UnicodeDecodeError ude:
-                    throw PythonOps.TypeError("don't know how to handle UnicodeDecodeError in error callback");
-
-                case PythonExceptions._UnicodeEncodeError uee:
-                    if (uee.@object is string text && uee.start is int start && uee.end is int end) {
-                        start = Math.Max(0, Math.Min(start, text.Length - 1));
-                        end = Math.Max(start, Math.Min(end, text.Length));
-                        return PythonTuple.MakeTuple(RawUnicodeEscapeEncode(text, start, end - start, escapeAscii: true), end);
+                case PythonExceptions._UnicodeDecodeError ude: {
+                        if (ude.@object is IList<byte> bytes && ude.start is int start && ude.end is int end) {
+                            start = Math.Max(0, Math.Min(start, bytes.Count - 1));
+                            end = Math.Max(start, Math.Min(end, bytes.Count));
+                            return PythonTuple.MakeTuple(BackslashEscapeBytes(bytes, start, end), end);
+                        }
                     }
                     goto default;
 
-                case PythonExceptions._UnicodeTranslateError ute:
-                    throw PythonOps.TypeError("don't know how to handle UnicodeTranslateError in error callback");
+                case PythonExceptions._UnicodeEncodeError uee: {
+                        if (uee.@object is string text && uee.start is int start && uee.end is int end) {
+                            start = Math.Max(0, Math.Min(start, text.Length - 1));
+                            end = Math.Max(start, Math.Min(end, text.Length));
+                            return PythonTuple.MakeTuple(RawUnicodeEscapeEncode(text, start, end - start, escapeAscii: true), end);
+                        }
+                    }
+                    goto default;
+
+                case PythonExceptions._UnicodeTranslateError ute: {
+                        if (ute.@object is string text && ute.start is int start && ute.end is int end) {
+                            start = Math.Max(0, Math.Min(start, text.Length - 1));
+                            end = Math.Max(start, Math.Min(end, text.Length));
+                            return PythonTuple.MakeTuple(RawUnicodeEscapeEncode(text, start, end - start, escapeAscii: true), end);
+                        }
+                    }
+                    goto default;
 
                 case DecoderFallbackException dfe:
-                    throw PythonOps.TypeError("don't know how to handle DecoderFallbackException in error callback");
+                    byte[] bytesUnknown = dfe.BytesUnknown ?? [];
+                    return PythonTuple.MakeTuple(BackslashEscapeBytes(bytesUnknown, 0, bytesUnknown.Length), dfe.Index + bytesUnknown.Length);
 
                 case EncoderFallbackException efe:
                     string chars = (efe.CharUnknownHigh != '\0') ? new string(new[] { efe.CharUnknownHigh, efe.CharUnknownLow }) : new string(efe.CharUnknown, 1);

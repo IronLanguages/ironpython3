@@ -260,7 +260,7 @@ namespace IronPython.Runtime {
         public TraceBackFrame gi_frame {
             get {
                 // the body publishes its line once it has started, and until it finishes
-                return new TraceBackFrame(_function.Context, _function.Context.GlobalDict, new PythonDictionary(), gi_code, back: null, _stackEntry?.LineNumberHolder);
+                return new TraceBackFrame(_function.Context, _function.Context.GlobalDict, new PythonDictionary(), gi_code, back: null, _stackEntry?.LineNumberHolder ?? default);
             }
         }
 

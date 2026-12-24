@@ -91,7 +91,7 @@ namespace IronPython.Runtime.Exceptions {
         private readonly TraceBackFrame _back;
 
         // The holder through which the code of the frame publishes its current line, see FunctionStack.LineNumberHolder.
-        private readonly IRuntimeVariables _lineNumberHolder;
+        private readonly LineNumberHolder _lineNumberHolder;
 
         internal TraceBackFrame(CodeContext/*!*/ context, PythonDictionary globals, object locals, FunctionCode code) {
             _globals = globals;
@@ -102,7 +102,7 @@ namespace IronPython.Runtime.Exceptions {
         }
 
         /// <param name="lineNumberHolder">The <see cref="FunctionStack.LineNumberHolder"/> of the entry of the frame, if any.</param>
-        internal TraceBackFrame(CodeContext/*!*/ context, PythonDictionary globals, object locals, FunctionCode code, TraceBackFrame back, IRuntimeVariables lineNumberHolder = null) {
+        internal TraceBackFrame(CodeContext/*!*/ context, PythonDictionary globals, object locals, FunctionCode code, TraceBackFrame back, LineNumberHolder lineNumberHolder = default) {
             _globals = globals;
             _locals = locals;
             _code = code;
@@ -150,7 +150,7 @@ namespace IronPython.Runtime.Exceptions {
             }
         }
 
-        internal IRuntimeVariables LineNumberHolder => _lineNumberHolder;
+        internal LineNumberHolder LineNumberHolder => _lineNumberHolder;
 
         internal TracebackDelegate TraceDelegate {
             get {
@@ -236,8 +236,8 @@ namespace IronPython.Runtime.Exceptions {
         ///   line is known.
         /// </remarks>
         private unsafe int GetLineNumber() {
-            if (_lineNumberHolder != null) {
-                return (int)_lineNumberHolder[0];
+            if (!_lineNumberHolder.IsEmpty) {
+                return _lineNumberHolder.GetLineNumber();
             }
 
             List<FunctionStack> stack = PythonOps.GetFunctionStackNoCreate();

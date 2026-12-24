@@ -41,6 +41,7 @@ using IronPython.Runtime.Binding;
 using IronPython.Runtime.Exceptions;
 using IronPython.Runtime.Types;
 
+using InterpretedFrame = Microsoft.Scripting.Interpreter.InterpretedFrame;
 using NotNullAttribute = System.Diagnostics.CodeAnalysis.NotNullAttribute;
 
 namespace IronPython.Runtime.Operations {
@@ -4598,7 +4599,7 @@ namespace IronPython.Runtime.Operations {
         ///   <paramref name="lineNo"/> must be a local of the compiled method that pushes the frame, which stays at the same address until
         ///   the method removes the entry with <see cref="PopFrame(List{FunctionStack})"/>. Interpreted code must not call this method:
         ///   the interpreter passes a reference to a copy of the variable. Interpreted code calls
-        ///   <see cref="PushFrame(CodeContext, FunctionCode, IRuntimeVariables)"/> instead.
+        ///   <see cref="PushFrame(CodeContext, FunctionCode, InterpretedFrame, int)"/> instead.
         /// </remarks>
         public static List<FunctionStack> PushFrame(CodeContext/*!*/ context, FunctionCode function, ref int lineNo) {
             List<FunctionStack> stack = GetFunctionStack();
@@ -4611,12 +4612,30 @@ namespace IronPython.Runtime.Operations {
 
         /// <summary>
         ///   Pushes the frame of code that can't suspend, which publishes its current line through the entry, where the variable of the line
-        ///   isn't a local on the stack: in interpreted code, or where dynamic code isn't supported.
+        ///   isn't a local on the stack: compiled code where dynamic code isn't supported, and <see cref="LambdaExpression.Compile()"/>
+        ///   interprets the code.
         /// </summary>
+        /// <remarks>
+        ///   Interpreted code calls this method only as a fallback, where it can't publish its interpreted frame with
+        ///   <see cref="PushFrame(CodeContext, FunctionCode, InterpretedFrame, int)"/>: when something other than the interpreter reduces
+        ///   the push of the interpreted frame, or the variable of the line isn't a local of the interpreted lambda (see
+        ///   InterpretedPushFrameExpression in Node.cs). The interpreter then keeps the variable in a box, which the runtime variables read.
+        /// </remarks>
         /// <param name="lineNumberHolder">The runtime variables of the variable that holds the current line of the code.</param>
         public static List<FunctionStack> PushFrame(CodeContext/*!*/ context, FunctionCode function, IRuntimeVariables lineNumberHolder) {
             List<FunctionStack> stack = GetFunctionStack();
             stack.Add(new FunctionStack(context, function, lineNumberHolder));
+            return stack;
+        }
+
+        /// <summary>
+        ///   Pushes the frame of interpreted code that can't suspend, which publishes its current line through the entry.
+        /// </summary>
+        /// <param name="frame">The interpreted frame of the code, which knows the statement it is running.</param>
+        /// <param name="lineNumberIndex">The index of the variable that holds the current line of the code in the data of <paramref name="frame"/>.</param>
+        internal static List<FunctionStack> PushFrame(CodeContext/*!*/ context, FunctionCode function, InterpretedFrame frame, int lineNumberIndex) {
+            List<FunctionStack> stack = GetFunctionStack();
+            stack.Add(new FunctionStack(context, function, frame, lineNumberIndex));
             return stack;
         }
 
@@ -4849,9 +4868,14 @@ namespace IronPython.Runtime.Operations {
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Security", "CA2104:DoNotDeclareReadOnlyMutableReferenceTypes")]
         public readonly FunctionCode/*!*/ Code;
 
-        // The frame object of the entry, or until the entry gets one, its line number holder. The holder shares the field, rather than
-        // having one of its own, so that the entry stays small: an entry is copied at each push and pop of a frame.
+        // The frame object of the entry, or until the entry gets one, the holder of its line: the runtime variables of the variable of the
+        // line, or the interpreted frame of interpreted code. The holder shares the field, rather than having one of its own, so that the entry
+        // stays small: an entry is copied at each push and pop of a frame.
         private readonly object? _frameOrLineNumberHolder;
+
+        // The address of the variable of the line of compiled code, or, while the entry holds an interpreted frame, the index of the variable
+        // in the data of the frame. They share the field for the same reason.
+        private readonly nint _lineNumberPtrOrIndex;
 
         public TraceBackFrame? Frame => _frameOrLineNumberHolder as TraceBackFrame;
 
@@ -4863,20 +4887,23 @@ namespace IronPython.Runtime.Operations {
         ///   The variable is a local of the compiled method, so the address is valid only while the entry is on the frame stack of its thread.
         ///   The address is an integer rather than a pointer, so that only the code that reads the line needs unsafe code.
         /// </remarks>
-        internal readonly nint LineNumberPtr;
+        internal nint LineNumberPtr => _frameOrLineNumberHolder is InterpretedFrame ? 0 : _lineNumberPtrOrIndex;
 
         /// <summary>
-        ///   The holder of the variable that holds the current line of the code, as its only variable, or null if the code doesn't publish its
-        ///   line this way.
+        ///   The holder of the current line of the code, which is empty if the code doesn't publish its line this way.
         /// </summary>
         /// <remarks>
-        ///   Code publishes its line this way where the variable isn't a local on the stack: interpreted code, and the bodies of generators and
-        ///   async functions (see <see cref="PythonOps.PushFrame(CodeContext, FunctionCode, IRuntimeVariables)"/>). The holder is on the heap,
-        ///   so it can be read on any thread, and after the entry is removed from the frame stack, when it holds the last line of the code.
+        ///   Code publishes its line this way where the variable of the line isn't a local on the stack: interpreted code (see
+        ///   <see cref="PythonOps.PushFrame(CodeContext, FunctionCode, InterpretedFrame, int)"/>), the bodies of generators and async functions,
+        ///   and compiled code where dynamic code isn't supported (see <see cref="PythonOps.PushFrame(CodeContext, FunctionCode, IRuntimeVariables)"/>).
         ///   Once the entry has a frame object, the frame object keeps the holder.
         /// </remarks>
-        internal IRuntimeVariables? LineNumberHolder
-            => _frameOrLineNumberHolder is TraceBackFrame frame ? frame.LineNumberHolder : (IRuntimeVariables?)_frameOrLineNumberHolder;
+        internal LineNumberHolder LineNumberHolder => _frameOrLineNumberHolder switch {
+            TraceBackFrame frame => frame.LineNumberHolder,
+            InterpretedFrame frame => new LineNumberHolder(frame, (int)_lineNumberPtrOrIndex),
+            IRuntimeVariables variables => new LineNumberHolder(variables),
+            _ => default,
+        };
 
         internal FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code) {
             Assert.NotNull(context, code);
@@ -4890,7 +4917,7 @@ namespace IronPython.Runtime.Operations {
 
             Context = context;
             Code = code;
-            LineNumberPtr = lineNumberPtr;
+            _lineNumberPtrOrIndex = lineNumberPtr;
         }
 
         internal FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, IRuntimeVariables? lineNumberHolder) {
@@ -4901,13 +4928,22 @@ namespace IronPython.Runtime.Operations {
             _frameOrLineNumberHolder = lineNumberHolder;
         }
 
+        internal FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, InterpretedFrame frame, int lineNumberIndex) {
+            Assert.NotNull(context, code, frame);
+
+            Context = context;
+            Code = code;
+            _frameOrLineNumberHolder = frame;
+            _lineNumberPtrOrIndex = lineNumberIndex;
+        }
+
         private FunctionStack(CodeContext/*!*/ context, FunctionCode/*!*/ code, TraceBackFrame frame, nint lineNumberPtr) {
             Assert.NotNull(context, code);
 
             Context = context;
             Code = code;
             _frameOrLineNumberHolder = frame;
-            LineNumberPtr = lineNumberPtr;
+            _lineNumberPtrOrIndex = lineNumberPtr;
         }
 
         internal FunctionStack(TraceBackFrame frame) {
@@ -4923,8 +4959,60 @@ namespace IronPython.Runtime.Operations {
         ///   The frame object takes over the <see cref="LineNumberHolder"/> of this entry, so it must have been created with it.
         /// </remarks>
         internal FunctionStack WithFrame(TraceBackFrame frame) {
-            Debug.Assert(frame.LineNumberHolder == LineNumberHolder, "the frame object should keep the line number holder of the entry");
+            Debug.Assert(frame.LineNumberHolder.IsSameAs(LineNumberHolder), "the frame object should keep the line number holder of the entry");
             return new FunctionStack(Context, Code, frame, LineNumberPtr);
+        }
+    }
+
+    /// <summary>
+    ///   The holder through which code publishes its current line where the variable of the line isn't a local on the stack (see
+    ///   <see cref="FunctionStack.LineNumberHolder"/>). The holder is on the heap, so it can be read on any thread, and after the code finished.
+    /// </summary>
+    /// <remarks>
+    ///   <para>For interpreted code that can't suspend, the holder is the interpreted frame of the code. The line is that of the statement
+    ///   the frame is running, from the debug info of its current instruction, which costs the code nothing. Between statements, and once
+    ///   the code finished, the line is in the variable of the line, at its index in the data of the frame: the line of the last statement
+    ///   that could throw, as in compiled code.</para>
+    ///
+    ///   <para>Otherwise, the holder is the runtime variables of the variable of the line, which reads the variable where the code keeps it:
+    ///   in the closure of a compiled async body, in the tuple of a generator, or in a box of the interpreter of System.Linq.Expressions.</para>
+    /// </remarks>
+    internal readonly struct LineNumberHolder {
+        private readonly object? _holder;
+        private readonly int _index;
+
+        public LineNumberHolder(IRuntimeVariables variables) {
+            _holder = variables;
+            _index = 0;
+        }
+
+        public LineNumberHolder(InterpretedFrame frame, int index) {
+            _holder = frame;
+            _index = index;
+        }
+
+        public bool IsEmpty => _holder is null;
+
+        public bool IsSameAs(LineNumberHolder other) => _holder == other._holder && _index == other._index;
+
+        /// <summary>
+        ///   Gets the current line of the code. The holder must not be empty.
+        /// </summary>
+        public int GetLineNumber() {
+            if (_holder is InterpretedFrame frame) {
+                if (frame.GetCurrentDebugInfo() is { IsClear: false } info) {
+                    return info.StartLine;
+                }
+
+                object? value = frame.Data[_index];
+                if (value is StrongBox<object?> box) {
+                    // the interpreter boxes a variable that a nested lambda uses
+                    value = box.Value;
+                }
+                return value is int line ? line : 1;
+            }
+
+            return (int)((IRuntimeVariables)_holder!)[0]!;
         }
     }
 }

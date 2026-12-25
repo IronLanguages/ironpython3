@@ -4,11 +4,9 @@
 
 #nullable enable
 
-using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Linq;
 using System.Text;
 
 using IronPython.Runtime.Operations;
@@ -100,14 +98,14 @@ namespace IronPython.Runtime {
         }
 
         public static PythonTuple popitem(PythonDictionary self) {
-            try {
-                var pair = self._storage.GetItems().Last();
-                self.RemoveDirect(pair.Key);
-                return PythonTuple.MakeTuple(pair.Key, pair.Value);
-            }
-            catch (InvalidOperationException) {
+            var items = self._storage.GetItems();
+            if (items.Count == 0) {
                 throw PythonOps.KeyError("dictionary is empty");
             }
+
+            var pair = items[items.Count - 1];
+            self.RemoveDirect(pair.Key);
+            return PythonTuple.MakeTuple(pair.Key, pair.Value);
         }
 
         public static object? setdefault(PythonDictionary self, object key) {

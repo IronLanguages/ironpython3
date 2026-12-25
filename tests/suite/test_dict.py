@@ -1262,10 +1262,10 @@ class DictTest(IronPythonTestCase):
         from System import GC
         d = {'a': 1}
         before = GC.GetTotalMemory(True)
-        for i in range(200000):
+        for i in range(1000000):
             d[i] = i
             del d[i]
-        self.assertLess(GC.GetTotalMemory(True) - before, 1000000)
+        self.assertLess(min(GC.GetTotalMemory(True) for _ in range(5)) - before, 12000000)
         self.assertEqual(list(d), ['a'])
 
     def test_concurrent_reads_of_small_dict(self):

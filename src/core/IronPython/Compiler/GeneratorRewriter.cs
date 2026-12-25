@@ -57,9 +57,12 @@ namespace IronPython.Compiler {
         internal const int Finished = 0;
         internal static ParameterExpression _generatorParam = Expression.Parameter(typeof(PythonGenerator), "$generator");
         
-        internal GeneratorRewriter(string name, Expression body) {
+        private readonly bool _isCoroutine;
+
+        internal GeneratorRewriter(string name, Expression body, bool isCoroutine = false) {
             _body = body;
             _name = name;
+            _isCoroutine = isCoroutine;
             _returnLabels.Push(Expression.Label("retLabel"));
             _gotoRouter = Expression.Variable(typeof(int), "$gotoRouter");
         }
@@ -133,27 +136,47 @@ namespace IronPython.Compiler {
                 new ParameterExpression[] { tupleArg }
             );
             
-            // Generate a call to PythonOps.MakeGeneratorClosure(Tuple data, object generatorCode)
+            // Generate a call to PythonOps.MakeGenerator(Tuple data, object generatorCode)
+            // For coroutines, we wrap the result in PythonOps.MakeCoroutineWrapper after creating the generator
+            Expression generatorExpr = Expression.Call(
+                typeof(PythonOps).GetMethod(nameof(PythonOps.MakeGenerator)),
+                parameters[0],
+                Expression.Assign(tupleTmp, newTuple),
+                emitDebugSymbols ?
+                    (Expression)bodyConverter(innerLambda) :
+                    (Expression)Expression.Constant(
+                        new LazyCode<Func<MutableTuple, object>>(
+                            bodyConverter(innerLambda),
+                            shouldInterpret,
+                            compilationThreshold
+                        ),
+                        typeof(object)
+                    )
+            );
+
+            if (_isCoroutine) {
+                ParameterExpression coroutineRet = Expression.Parameter(typeof(object), "coroutineRet");
+                return Expression.Block(
+                    new[] { tupleTmp, ret, coroutineRet },
+                    Expression.Assign(ret, generatorExpr),
+                    new DelayedTupleAssign(
+                        new DelayedTupleExpression(liftedGen.Index, new StrongBox<ParameterExpression>(tupleTmp), _tupleType, _tupleSize, typeof(PythonGenerator)),
+                        ret
+                    ),
+                    Expression.Assign(
+                        coroutineRet,
+                        Expression.Call(
+                            typeof(PythonOps).GetMethod(nameof(PythonOps.MakeCoroutineWrapper)),
+                            ret
+                        )
+                    ),
+                    coroutineRet
+                );
+            }
+
             return Expression.Block(
                 new[] { tupleTmp, ret },
-                Expression.Assign(
-                    ret,
-                    Expression.Call(
-                        typeof(PythonOps).GetMethod(nameof(PythonOps.MakeGenerator)),
-                        parameters[0],
-                        Expression.Assign(tupleTmp, newTuple),
-                        emitDebugSymbols ?
-                            (Expression)bodyConverter(innerLambda) :
-                            (Expression)Expression.Constant(
-                                new LazyCode<Func<MutableTuple, object>>(
-                                    bodyConverter(innerLambda),
-                                    shouldInterpret,
-                                    compilationThreshold
-                                ),
-                                typeof(object)
-                            )
-                    )
-                ),
+                Expression.Assign(ret, generatorExpr),
                 new DelayedTupleAssign(
                     new DelayedTupleExpression(liftedGen.Index, new StrongBox<ParameterExpression>(tupleTmp), _tupleType, _tupleSize, typeof(PythonGenerator)),
                     ret
@@ -350,6 +373,11 @@ namespace IronPython.Compiler {
             if (catchYields != tryYields) {
                 var block = new List<Expression>();
 
+                // A deferred handler runs if its variable is set, so the variables must be reset on each entry into the try: they are
+                // lifted, and would otherwise keep the exception of an earlier pass (e.g. of a loop) whose handler did not reach its end.
+                // A resumption into a deferred handler is routed past the reset, which keeps the exception for the rest of the handler.
+                var resetDeferredVars = new List<Expression>();
+
                 block.Add(MakeYieldRouter(node.Body.Type, tryYields, catchYields, tryStart));
                 block.Add(null); // empty slot to fill in later
 
@@ -372,7 +400,8 @@ namespace IronPython.Compiler {
                     // the catch block had one. It needs to be hoisted because
                     // the catch might contain yields.
                     var deferredVar = c.Variable ?? Expression.Variable(c.Test, null);
-                    LiftVariable(deferredVar);                    
+                    LiftVariable(deferredVar);
+                    resetDeferredVars.Add(DelayedAssign(Visit(deferredVar), AstUtils.Constant(null, deferredVar.Type)));
 
                     // We need to ensure that filters can access the exception
                     // variable
@@ -408,7 +437,8 @@ namespace IronPython.Compiler {
                     );
                 }
 
-                block[1] = Expression.MakeTry(null, @try, null, null, new ReadOnlyCollection<CatchBlock>(handlers));
+                resetDeferredVars.Add(Expression.MakeTry(null, @try, null, null, new ReadOnlyCollection<CatchBlock>(handlers)));
+                block[1] = Expression.Block(resetDeferredVars);
                 @try = Expression.Block(block);
                 Debug.Assert(@try.Type == node.Body.Type);
                 handlers = Array.Empty<CatchBlock>(); // so we don't reuse these
@@ -589,11 +619,15 @@ namespace IronPython.Compiler {
                 return VisitYield(yield);
             }
 
-            if (node is FinallyFlowControlExpression ffc) {
-                return Visit(node.ReduceExtensions());
+            // Reduce one level and re-visit so that extension nodes produced
+            // during reduction (e.g. YieldExpression from ReturnStatement
+            // inside DebugInfoRemovalExpression) are properly intercepted
+            // by this visitor instead of being reduced again by ReduceExtensions().
+            var reduced = node.Reduce();
+            if (reduced == node) {
+                throw new InvalidOperationException("node must be reducible");
             }
-
-            return Visit(node.ReduceExtensions());
+            return Visit(reduced);
         }
 
         private Expression VisitYield(YieldExpression node) {
@@ -665,6 +699,15 @@ namespace IronPython.Compiler {
 
         protected override Expression VisitParameter(ParameterExpression node) {
             return _vars[node];
+        }
+
+        protected override Expression VisitRuntimeVariables(RuntimeVariablesExpression node) {
+            // the variables are lifted into the tuple, so read and write them there
+            var indexes = new int[node.Variables.Count];
+            for (int i = 0; i < indexes.Length; i++) {
+                indexes[i] = _vars[node.Variables[i]].Index;
+            }
+            return new DelayedTupleRuntimeVariables(indexes, _tupleExpr, _tupleSize);
         }
 
         protected override Expression VisitLambda<T>(Expression<T> node) {
@@ -1023,6 +1066,100 @@ namespace IronPython.Compiler {
         }
     }
 
+    /// <summary>
+    /// Gets the runtime variables of variables lifted into the tuple. Like <see cref="DelayedTupleExpression"/>,
+    /// the node can be created before the size of the tuple is known.
+    /// </summary>
+    internal sealed class DelayedTupleRuntimeVariables : Expression {
+        private readonly int[] _indexes;
+        private readonly StrongBox<int> _tupleSize;
+        private readonly StrongBox<ParameterExpression> _tupleExpr;
+
+        public DelayedTupleRuntimeVariables(int[] indexes, StrongBox<ParameterExpression> tupleExpr, StrongBox<int> tupleSize) {
+            _indexes = indexes;
+            _tupleSize = tupleSize;
+            _tupleExpr = tupleExpr;
+        }
+
+        public override Expression Reduce() {
+            // a single variable, such as the line number of a frame, needs no array of indexes
+            Expression indexes;
+            if (_indexes.Length == 1) {
+                indexes = AstUtils.Constant(_indexes[0]);
+            } else {
+                var items = new Expression[_indexes.Length];
+                for (int i = 0; i < items.Length; i++) {
+                    items[i] = AstUtils.Constant(_indexes[i]);
+                }
+                indexes = Expression.NewArrayInit(typeof(int), items);
+            }
+
+            return Expression.Call(
+                typeof(PythonOps).GetMethod(nameof(PythonOps.GetGeneratorRuntimeVariables), [typeof(MutableTuple), typeof(int), indexes.Type]),
+                _tupleExpr.Value,
+                AstUtils.Constant(_tupleSize.Value),
+                indexes
+            );
+        }
+
+        public sealed override ExpressionType NodeType {
+            get { return ExpressionType.Extension; }
+        }
+
+        public sealed override Type/*!*/ Type {
+            get { return typeof(IRuntimeVariables); }
+        }
+
+        public override bool CanReduce {
+            get {
+                return true;
+            }
+        }
+
+        protected override Expression VisitChildren(ExpressionVisitor visitor) {
+            return this;
+        }
+    }
+
+    /// <summary>
+    /// The runtime variables of variables of a generator body, which are lifted into the tuple of the generator.
+    /// </summary>
+    internal sealed class GeneratorRuntimeVariables : IRuntimeVariables {
+        private readonly MutableTuple _data;
+        private readonly int _size;
+        private readonly int[] _indexes;    // null for the single variable at _index
+        private readonly int _index;
+
+        public GeneratorRuntimeVariables(MutableTuple data, int size, int[] indexes) {
+            _data = data;
+            _size = size;
+            _indexes = indexes;
+        }
+
+        public GeneratorRuntimeVariables(MutableTuple data, int size, int index) {
+            _data = data;
+            _size = size;
+            _index = index;
+        }
+
+        public int Count => _indexes?.Length ?? 1;
+
+        public object this[int index] {
+            get => _data.GetNestedValue(_size, GetTupleIndex(index));
+            set => _data.SetNestedValue(_size, GetTupleIndex(index), value);
+        }
+
+        private int GetTupleIndex(int index) {
+            if (_indexes != null) {
+                return _indexes[index];
+            }
+            if (index != 0) {
+                throw new IndexOutOfRangeException();
+            }
+            return _index;
+        }
+    }
+
     internal sealed class DelayedTupleAssign : Expression {
         private readonly Expression _lhs, _rhs;
         
@@ -1065,14 +1202,16 @@ namespace IronPython.Compiler {
     internal sealed class PythonGeneratorExpression : Expression {
         private readonly LightLambdaExpression _lambda;
         private readonly int _compilationThreshold;
+        private readonly bool _isCoroutine;
 
-        public PythonGeneratorExpression(LightLambdaExpression lambda, int compilationThreshold) {
+        public PythonGeneratorExpression(LightLambdaExpression lambda, int compilationThreshold, bool isCoroutine = false) {
             _lambda = lambda;
             _compilationThreshold = compilationThreshold;
+            _isCoroutine = isCoroutine;
         }
 
         public override Expression Reduce() {
-            return _lambda.ToGenerator(false, true, _compilationThreshold);
+            return _lambda.ToGenerator(false, true, _compilationThreshold, _isCoroutine);
         }
 
         public sealed override ExpressionType NodeType {

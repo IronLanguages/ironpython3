@@ -149,7 +149,7 @@ namespace IronPython.Modules {
             public object? Call(CodeContext/*!*/ context, object? param) {
                 object method = PythonOps.GetBoundAttr(context, param, _name);
                 if (_dict == null) {
-                    return PythonOps.CallWithContext(context, method, _args);
+                    return PythonCalls.Call(context, method, _args);
                 } else {
                     return PythonCalls.CallWithKeywordArgs(context, method, _args, _dict);
                 }
@@ -275,7 +275,7 @@ namespace IronPython.Modules {
         }
 
         public static int countOf(CodeContext/*!*/ context, object? a, object? b) {
-            System.Collections.IEnumerator e = PythonOps.GetEnumerator(a);
+            System.Collections.IEnumerator e = PythonOps.GetEnumerator(context, a);
             int count = 0;
             while (e.MoveNext()) {
                 if (PythonOps.IsOrEqualsRetBool(context, e.Current, b)) {
@@ -294,7 +294,7 @@ namespace IronPython.Modules {
         }
 
         public static int indexOf(CodeContext/*!*/ context, object? a, object? b) {
-            System.Collections.IEnumerator e = PythonOps.GetEnumerator(a);
+            System.Collections.IEnumerator e = PythonOps.GetEnumerator(context, a);
             int index = 0;
             while (e.MoveNext()) {
                 if (PythonOps.IsOrEqualsRetBool(context, e.Current, b)) {

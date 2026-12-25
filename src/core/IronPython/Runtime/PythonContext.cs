@@ -22,6 +22,7 @@ using Microsoft.Scripting;
 using Microsoft.Scripting.Actions;
 using Microsoft.Scripting.Debugging.CompilerServices;
 using Microsoft.Scripting.Generation;
+using Microsoft.Scripting.Hosting.Shell;
 using Microsoft.Scripting.Runtime;
 using Microsoft.Scripting.Utils;
 
@@ -149,7 +150,9 @@ namespace IronPython.Runtime {
         internal readonly object _codeCleanupLock = new object();
         internal readonly object _codeUpdateLock = new object();
         internal int _codeCount, _nextCodeCleanup = 200;
-        private int _recursionLimit;
+        private int _recursionLimit = int.MaxValue; // not enforced until set from the options in the constructor
+        private const int StackCheckThreshold = 50; // shallow calls skip the stack check
+        internal int _stackCheckDepth = StackCheckThreshold;
 
         private readonly object _indexBindersLock = new object(); // https://github.com/IronLanguages/ironpython3/issues/1596
 
@@ -269,7 +272,7 @@ namespace IronPython.Runtime {
                 try {
                     HookAssemblyResolve();
                 } catch (System.Security.SecurityException) {
-                    // We may not have SecurityPermissionFlag.ControlAppDomain. 
+                    // We may not have SecurityPermissionFlag.ControlAppDomain.
                     // If so, we will not look up sys.path for module loads
                 }
             }
@@ -298,9 +301,35 @@ namespace IronPython.Runtime {
 
                 try {
                     var _frozen_importlib = LoadModuleFromResource("_frozen_importlib", "IronPython.Modules._bootstrap.py");
-
+#if PYTHON_36_OR_GREATER
+                    var _frozen_importlib_external = LoadModuleFromResource("_frozen_importlib_external", "IronPython.Modules._bootstrap_external.py");
+#endif
                     PythonOps.Invoke(SharedClsContext, _frozen_importlib, "_install", SystemState, GetBuiltinModule("_imp"));
-                } catch { }
+#if PYTHON_37_OR_GREATER
+                    PythonOps.Invoke(SharedClsContext, _frozen_importlib, "_install_external_importers");
+#endif
+                    ImportLibModuleSpec = PythonOps.GetBoundAttr(SharedClsContext, _frozen_importlib, "ModuleSpec");
+                    var metaPath = (PythonList)GetSystemStateValue("meta_path");
+#if PYTHON_36_OR_GREATER
+                    var pathFinder = PythonOps.GetBoundAttr(SharedClsContext, _frozen_importlib_external, "PathFinder");
+#else
+                    var pathFinder = PythonOps.GetBoundAttr(SharedClsContext, _frozen_importlib, "PathFinder");
+#endif
+                    // Python modules take precedence over .NET namespaces and types; namespace packages come last,
+                    // so that a directory on sys.path doesn't hide a .NET namespace
+                    metaPath.insert(metaPath.index(pathFinder), new Importer.ClrImporter(pathFinder));
+
+                    if (DomainManager.Platform.GetType() != typeof(PlatformAdaptationLayer)) {
+                        ((PythonList)GetSystemStateValue("path_hooks")).append(DynamicHelpers.GetPythonTypeFromType(typeof(Importer.PalImporter)));
+                    }
+
+                    ImportLibBootstrap = _frozen_importlib;
+#if PYTHON_36_OR_GREATER
+                    ImportLibBootstrapExternal = _frozen_importlib_external;
+#endif
+                } catch {
+                    Debug.Fail("Failed to bootstrap importlib");
+                }
 
                 PythonModule LoadModuleFromResource(string name, string resourceName) {
                     var sourceUnit = CreateSourceUnit(new ResourceStreamContentProvider(resourceName), null, DefaultEncoding, SourceCodeKind.File);
@@ -324,6 +353,7 @@ namespace IronPython.Runtime {
 
         private void ManagerAssemblyLoaded(object sender, AssemblyLoadedEventArgs e) {
             TopNamespace.LoadAssembly(e.Assembly);
+            Importer.ClrImporter.RefreshModules(this);
         }
 
         /// <summary>
@@ -340,9 +370,11 @@ namespace IronPython.Runtime {
                 }
 
                 lock (_codeUpdateLock) {
+                    bool wasEnforced = _recursionLimit != int.MaxValue;
                     _recursionLimit = value;
+                    _stackCheckDepth = Math.Min(value, StackCheckThreshold);
 
-                    if ((_recursionLimit == int.MaxValue) != (value == int.MaxValue)) {
+                    if (wasEnforced != (value != int.MaxValue)) {
                         // recursion setting has changed, we need to update all of our
                         // function codes to enforce or un-enforce recursion.
                         FunctionCode.UpdateAllCode(this);
@@ -544,11 +576,16 @@ namespace IronPython.Runtime {
         /// Sets per-runtime state used by a module.  The module should have a unique key for
         /// each piece of state it needs to store.
         /// </summary>
+        /// <remarks>
+        /// The previous piece of state (if any) is disposed if it implements IDisposable.
+        /// </remarks>
         public void SetModuleState(object key, object value) {
             EnsureModuleState();
 
             lock (_moduleState) {
+                _moduleState.TryGetValue(key, out object oldState);
                 _moduleState[key] = value;
+                (oldState as IDisposable)?.Dispose();
             }
         }
 
@@ -655,6 +692,11 @@ namespace IronPython.Runtime {
 
         internal IDictionary<object, object>/*!*/ SystemStateModules { get; } = new PythonDictionary();
 
+        /// <summary>
+        /// The global import lock (_imp.acquire_lock), re-entrant and owned by a thread.
+        /// </summary>
+        internal Lock ImportLock { get; } = new Lock();
+
         internal PythonModule GetModuleByName(string/*!*/ name) {
             Assert.NotNull(name);
             if (SystemStateModules.TryGetValue(name, out object scopeObj) && scopeObj is PythonModule module) {
@@ -683,6 +725,15 @@ namespace IronPython.Runtime {
         internal FloatFormat FloatFormat { get; set; }
 
         internal FloatFormat DoubleFormat { get; set; }
+
+#nullable enable
+
+        /// <summary>
+        /// Not null if the Python context is running in a console host.
+        /// </summary>
+        internal IConsole? Console { get; set; }
+
+#nullable restore
 
         /// <summary>
         /// Initializes the sys module on startup.  Called both to load and reload sys
@@ -735,12 +786,25 @@ namespace IronPython.Runtime {
             flags.utf8_mode = PythonOptions.Utf8Mode ? 1 : 0;
         }
 
-        internal bool ShouldInterpret(PythonCompilerOptions options, SourceUnit source) {
-            // We have to turn off adaptive compilation in debug mode to
-            // support mangaged debuggers. Also turn off in optimized mode.
-            bool adaptiveCompilation = !PythonOptions.NoAdaptiveCompilation && !EmitDebugSymbols(source);
+        internal bool ShouldInterpret(PyAst.PythonAst ast) {
+            if (ast.IsAdaptiveCompilationDisabled) {
+                return false;
+            }
 
-            return options.Interpreted || adaptiveCompilation;
+            CompilerContext context = ast.CompilerContext;
+
+            // We have to turn off adaptive compilation in debug mode to
+            // support mangaged debuggers. Code from compile, exec and eval is
+            // still interpreted, except the source of modules that importlib loads.
+            return ((PythonCompilerOptions)context.Options).Interpreted || !EmitDebugSymbols(context.SourceUnit);
+        }
+
+        /// <summary>
+        /// Returns whether -X NoAdaptiveCompilation applies to the source, even if it was compiled by compile, exec or eval.
+        /// </summary>
+        internal bool IsAdaptiveCompilationDisabled(SourceUnit source) {
+            var filter = PythonOptions.NoAdaptiveCompilationFilter;
+            return PythonOptions.NoAdaptiveCompilation && (filter == null || source.HasPath && filter.IsMatch(source.Path));
         }
 
         private static PyAst.PythonAst ParseAndBindAst(CompilerContext context) {
@@ -1120,6 +1184,29 @@ namespace IronPython.Runtime {
 
         #endregion
 
+        /// <summary>
+        /// The _frozen_importlib module, which drives imports once it has been bootstrapped.
+        /// When null (e.g. NoImportLib), the legacy importer is used instead.
+        /// </summary>
+        internal PythonModule ImportLibBootstrap { get; private set; }
+
+        /// <summary>
+        /// The _frozen_importlib_external module, which has importlib's path-based finders and loaders since Python 3.6.
+        /// Null before Python 3.6, and when <see cref="ImportLibBootstrap"/> is null.
+        /// </summary>
+        internal PythonModule ImportLibBootstrapExternal { get; private set; }
+
+        /// <summary>
+        /// Returns whether the module is one of the bootstrap modules of importlib.
+        /// </summary>
+        internal bool IsImportLibBootstrap(PythonModule module)
+            => module is not null && (module == ImportLibBootstrap || module == ImportLibBootstrapExternal);
+
+        /// <summary>
+        /// importlib's ModuleSpec type, used by our sys.meta_path finders to create specs.
+        /// </summary>
+        internal object ImportLibModuleSpec { get; private set; }
+
         private object copyRegModule;
 
         internal object GetCopyRegModule() {
@@ -1250,7 +1337,7 @@ namespace IronPython.Runtime {
             try {
                 AppDomain.CurrentDomain.AssemblyResolve -= _resolveHolder.AssemblyResolveEvent;
             } catch (System.Security.SecurityException) {
-                // We may not have SecurityPermissionFlag.ControlAppDomain. 
+                // We may not have SecurityPermissionFlag.ControlAppDomain.
                 // If so, we will not look up sys.path for module loads
             }
         }
@@ -1309,6 +1396,12 @@ namespace IronPython.Runtime {
             Flush(SharedContext, SystemStandardOut);
             Flush(SharedContext, SystemStandardError);
 
+            lock (_moduleState) {
+                foreach (var state in _moduleState.Values) {
+                    (state as IDisposable)?.Dispose();
+                }
+            }
+
             static void Flush(CodeContext context, object obj) {
                 if (obj is PythonIOModule._IOBase pf) {
                     if (!pf.closed)
@@ -1326,6 +1419,10 @@ namespace IronPython.Runtime {
         public override string FormatException(Exception exception) {
             ContractUtils.RequiresNotNull(exception, nameof(exception));
 
+            return FormatException(exception, new HashSet<object>(ReferenceEqualityComparer<object>.Instance));
+        }
+
+        private string FormatException(Exception exception, HashSet<object> seen) {
             if (exception is SyntaxErrorException syntax_error) {
                 return FormatPythonSyntaxError(syntax_error);
             }
@@ -1333,21 +1430,18 @@ namespace IronPython.Runtime {
             StringBuilder result = new StringBuilder();
 
             var pythonEx = PythonExceptions.ToPython(exception);
+            seen.Add(pythonEx);
 
-            if (exception.InnerException != null) {
-                if (exception.InnerException.GetPythonException() is PythonExceptions.BaseException pythonInnerException) {
-                    // add the nested/chained exception
-                    result.AppendLine(FormatException(exception.InnerException));
-                    result.AppendLine();
-
-                    // check whether this is implicit or explicit
-                    if (!((PythonExceptions.BaseException)pythonEx).IsImplicitException) {
-                        result.AppendLine("The above exception was the direct cause of the following exception.");
-                    } else {
-                        result.AppendLine("During handing of the above exception, another exception occurred:");
-                    }
-                    result.AppendLine();
+            var chained = pythonEx.HasCause ? pythonEx.__cause__ : pythonEx.__suppress_context__ ? null : pythonEx.RawContext;
+            if (chained is not null && !seen.Contains(chained)) {
+                result.AppendLine(FormatException(chained.GetClrException(), seen));
+                result.AppendLine();
+                if (pythonEx.HasCause) {
+                    result.AppendLine("The above exception was the direct cause of the following exception:");
+                } else {
+                    result.AppendLine("During handling of the above exception, another exception occurred:");
                 }
+                result.AppendLine();
             }
 
             result.Append(FormatStackTraces(exception));
@@ -1588,7 +1682,7 @@ namespace IronPython.Runtime {
 
         /// <summary>
         /// Returns (and creates if necessary) the PythonService that is associated with this PythonContext.
-        /// 
+        ///
         /// The PythonService is used for providing remoted convenience helpers for the DLR hosting APIs.
         /// </summary>
         internal Hosting.PythonService GetPythonService(Microsoft.Scripting.Hosting.ScriptEngine engine) {
@@ -1696,7 +1790,7 @@ namespace IronPython.Runtime {
 
                 if (Environment.OSVersion.Platform == PlatformID.Unix) {
                     // we make our nt package show up as a posix package
-                    // on unix platforms.  Because we build on top of the 
+                    // on unix platforms.  Because we build on top of the
                     // CLI for all file operations we should be good from
                     // there, but modules that check for the presence of
                     // names (e.g. os) will do the right thing.
@@ -1790,9 +1884,9 @@ namespace IronPython.Runtime {
         }
 
         private void SetVersionVariables(PythonDictionary dict) {
-            dict["implementation"] = new SimpleNamespace(new Dictionary<string, object>() { { "cache_tag", $"ironpython-{VersionInfo.Instance.major}{VersionInfo.Instance.minor}" }, { "name", "ironpython" }, { "version", VersionInfo.Instance }, { "hexversion", VersionInfo.Instance.GetHexVersion() } });
-            dict["version_info"] = VersionInfo.Instance;
-            dict["hexversion"] = VersionInfo.Instance.GetHexVersion();
+            dict["implementation"] = new SimpleNamespace(new Dictionary<string, object>() { { "cache_tag", $"ironpython-{SysModule.VersionInfo.Instance.major}{SysModule.VersionInfo.Instance.minor}" }, { "name", "ironpython" }, { "version", SysModule.VersionInfo.Instance }, { "hexversion", SysModule.VersionInfo.Instance.GetHexVersion() } });
+            dict["version_info"] = SysModule.VersionInfo.Instance;
+            dict["hexversion"] = SysModule.VersionInfo.Instance.GetHexVersion();
             dict["version"] = _initialVersionString ?? GetVersionString();
         }
 
@@ -1812,7 +1906,7 @@ namespace IronPython.Runtime {
             string configuration = Runtime.ClrModule.IsDebug ? " DEBUG" : string.Empty;
             string bitness = (IntPtr.Size * 8).ToString();
 
-            return $"{VersionInfo.Instance.GetVersionString()}{configuration} ({Runtime.ClrModule.FileVersion})\n" +
+            return $"{SysModule.VersionInfo.Instance.GetVersionString()}{configuration} ({Runtime.ClrModule.FileVersion})\n" +
                 $"[{Runtime.ClrModule.TargetFramework} on {Runtime.ClrModule.FrameworkDescription} ({bitness}-bit)]";
         }
 
@@ -2526,8 +2620,8 @@ namespace IronPython.Runtime {
 
         /// <summary>
         /// Invokes the specified operation on the provided arguments and returns the new resulting value.
-        /// 
-        /// operation is usually a value from StandardOperators (standard CLR/DLR operator) or 
+        ///
+        /// operation is usually a value from StandardOperators (standard CLR/DLR operator) or
         /// OperatorStrings (a Python specific operator)
         /// </summary>
         internal object Operation(PythonOperationKind operation, object self, object other) {
@@ -2984,13 +3078,13 @@ namespace IronPython.Runtime {
         /// <summary>
         /// Sets the current command dispatcher for the Python command line.  The previous dispatcher
         /// is returned.  Null can be passed to remove the current command dispatcher.
-        /// 
+        ///
         /// The command dispatcher will be called with a delegate to be executed.  The command dispatcher
         /// should invoke the target delegate in the desired context.
-        /// 
+        ///
         /// A common use for this is to enable running all REPL commands on the UI thread while the REPL
         /// continues to run on a non-UI thread.
-        /// 
+        ///
         /// The ipy.exe REPL will call into PythonContext.DispatchCommand to dispatch each execution to
         /// the correct thread.  Other REPLs can do the same to support this functionality as well.
         /// </summary>
@@ -3091,8 +3185,8 @@ namespace IronPython.Runtime {
         /// <summary>
         /// Gets a function which can be used for comparing two values using the normal
         /// Python semantics.
-        /// 
-        /// If type is null then a generic comparison function is returned.  If type is 
+        ///
+        /// If type is null then a generic comparison function is returned.  If type is
         /// not null a comparison function is returned that's used for just that type.
         /// </summary>
         internal IComparer GetComparer(Type type) {
@@ -3206,14 +3300,10 @@ namespace IronPython.Runtime {
         /// Performs a GC collection including the possibility of freeing weak data structures held onto by the Python runtime.
         /// </summary>
         /// <param name="generation"></param>
-        [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2001:AvoidCallingProblematicMethods", MessageId = "System.GC.Collect")]
-        internal int Collect(int generation) {
+        internal void Collect(int generation) {
             if (generation > GC.MaxGeneration || generation < 0) {
                 throw PythonOps.ValueError("invalid generation {0}", generation);
             }
-
-            // now let the CLR do it's normal collection
-            long start = GC.GetTotalMemory(false);
 
             for (int i = 0; i < 2; i++) {
                 GC.Collect(generation);
@@ -3225,8 +3315,6 @@ namespace IronPython.Runtime {
                     FunctionCode.CleanFunctionCodes(this, true);
                 }
             }
-
-            return (int)Math.Max(start - GC.GetTotalMemory(false), 0);
         }
 
         public DynamicDelegateCreator DelegateCreator {
@@ -3822,13 +3910,13 @@ namespace IronPython.Runtime {
             void Debugging.ITraceCallback.OnTraceEvent(Debugging.TraceEventKind kind, string name, string sourceFileName, SourceSpan sourceSpan, Func<IDictionary<object, object>> scopeCallback, object payload, object customPayload) {
                 var listener = _parent._tracebackListeners.Value;
 
-                if (listener == null && _parent.PythonOptions.Tracing) {
-                    // If tracing without sys.set_trace() is enabled, we need to register a dummy traceback listener,
-                    // because of the FunctionStack handling done there.
-                    _parent._tracebackListeners.Value = listener = new PythonTracebackListener(_parent, null);
+                if (listener == null) {
+                    // Code compiled for tracing pushes and pops its frames on the FunctionStack only through the listener, so this thread
+                    // needs a dummy listener even without a trace function. This must not depend on whether tracing is on right now.
+                    _parent._tracebackListeners.Value = listener = new PythonTracebackListener(_parent, null, isDummyListener: true);
                 }
 
-                listener?.OnTraceEvent(kind, name, sourceFileName, sourceSpan, scopeCallback, payload, customPayload);
+                listener.OnTraceEvent(kind, name, sourceFileName, sourceSpan, scopeCallback, payload, customPayload);
             }
         }
 
@@ -3855,8 +3943,8 @@ namespace IronPython.Runtime {
                 // If CurrentPythonFrame is not null then we're currently inside a traceback, and
                 // enabling trace while inside a traceback is only allowed through sys.call_tracing()
                 var pyThread = PythonOps.GetFunctionStackNoCreate();
-                if (pyThread == null || (oldTraceListener == null || !oldTraceListener.InTraceBack)) {
-                    _tracebackListeners.Value = newTraceListener = new PythonTracebackListener(this, o);
+                if (pyThread == null || oldTraceListener == null || !oldTraceListener.InTraceBack) {
+                    _tracebackListeners.Value = newTraceListener = new PythonTracebackListener(this, o, isDummyListener: false);
                 }
             }
 
@@ -3864,8 +3952,11 @@ namespace IronPython.Runtime {
             lock (_codeUpdateLock) {
                 var oldEnableTracing = EnableTracing;
 
-                if ((oldTraceListener != null) != (newTraceListener != null)) {
-                    _tracebackListenersCount += (newTraceListener != null) ? 1 : -1;
+                var oldCounted = oldTraceListener?.IsDummyListener == false;
+                var newCounted = newTraceListener?.IsDummyListener == false;
+
+                if (oldCounted != newCounted) {
+                    Interlocked.Add(ref _tracebackListenersCount, newCounted ? 1 : -1);
                 }
 
                 if (EnableTracing != oldEnableTracing) {

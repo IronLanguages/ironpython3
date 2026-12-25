@@ -4,7 +4,7 @@ Param(
     [Parameter(Position=1)]
     [String] $target = "build",
     [String] $configuration = "Release",
-    [String[]] $frameworks=@('net462','net6.0','net8.0'),
+    [String[]] $frameworks=@('net462','net8.0','net10.0'),
     [String] $platform = $null,  # auto-detect
     [switch] $runIgnored,
     [int] $jobs = [System.Environment]::ProcessorCount
@@ -16,30 +16,6 @@ $ErrorActionPreference="Continue"
 [bool] $global:isUnix = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Unix
 
 $_BASEDIR = Split-Path -Path $MyInvocation.MyCommand.Definition -Parent
-
-function EnsureMSBuild() {
-    $_VSWHERE = [System.IO.Path]::Combine(${env:ProgramFiles(x86)}, 'Microsoft Visual Studio\Installer\vswhere.exe')
-    $_VSINSTPATH = ''
-
-    if([System.IO.File]::Exists($_VSWHERE)) {
-        $_VSINSTPATH = & "$_VSWHERE" -latest -requires Microsoft.Component.MSBuild -property installationPath
-    } else {
-        Write-Error "Visual Studio 2019 16.8 or later is required"
-        Exit 1
-    }
-
-    if(-not [System.IO.Directory]::Exists($_VSINSTPATH)) {
-        Write-Error "Could not determine installation path to Visual Studio"
-        Exit 1
-    }
-
-    if([System.IO.File]::Exists([System.IO.Path]::Combine($_VSINSTPATH, 'MSBuild\Current\Bin\MSBuild.exe'))) {
-        $_MSBUILDPATH = [System.IO.Path]::Combine($_VSINSTPATH, 'MSBuild\Current\Bin\')
-        if ($env:PATH -split ';' -notcontains $_MSBUILDPATH) {
-            $env:PATH = [String]::Join(';', $env:PATH, $_MSBUILDPATH)
-        }
-    }
-}
 
 function Main([String] $target, [String] $configuration) {
     # verify that the DLR submodule has been initialized
@@ -69,19 +45,28 @@ function GenerateRunSettings([String] $framework, [String] $platform, [String] $
 #       <Parameter name="FRAMEWORK" value="net462" />
 #       <Parameter name="CONFIGURATION" value="Release" />
 #     </TestRunParameters>
+#     <NUnit>
+#       <Verbosity>-1</Verbosity>
+#     </NUnit>
 #   </RunSettings>
 
     $dec = $doc.CreateXmlDeclaration("1.0","UTF-8",$null)
     $doc.AppendChild($dec) | Out-Null
 
     $runSettings = $doc.CreateElement("RunSettings")
-    
+
     $runConfiguration = $doc.CreateElement("RunConfiguration")
     $runSettings.AppendChild($runConfiguration) | Out-Null
     if ($platform) {
         $targetPlatform = $doc.CreateElement("TargetPlatform")
         $targetPlatform.InnerText = $platform
         $runConfiguration.AppendChild($targetPlatform) | Out-Null
+    }
+    if ($framework -eq "net462" -and $global:isUnix) {
+        # Mono can segfault in AppDomain.Unload at the end of a run
+        $disableAppDomain = $doc.CreateElement("DisableAppDomain")
+        $disableAppDomain.InnerText = "true"
+        $runConfiguration.AppendChild($disableAppDomain) | Out-Null
     }
 
     $testRunParameters = $doc.CreateElement("TestRunParameters")
@@ -103,6 +88,12 @@ function GenerateRunSettings([String] $framework, [String] $platform, [String] $
         $parameter.SetAttribute("value", "true")
         $testRunParameters.AppendChild($parameter) | Out-Null
     }
+
+    $nunit = $doc.CreateElement("NUnit")
+    $runSettings.AppendChild($nunit) | Out-Null
+    $verbosity = $doc.CreateElement("Verbosity")
+    $verbosity.InnerText = "-1"
+    $nunit.AppendChild($verbosity) | Out-Null
 
     $doc.AppendChild($runSettings) | Out-Null
 
@@ -137,6 +128,8 @@ function RunTestTasks($tasks) {
     }
 
     $testScript = {
+        Set-Location $using:_BASEDIR
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
         & dotnet test $args
         # pass the status out in case of failure
         if($LastExitCode -ne 0) {
@@ -147,46 +140,55 @@ function RunTestTasks($tasks) {
     # create initial jobs
     $bgJobs = @{}
     $nextJob = 0
-    for ($i = 0; $i -lt $maxJobs; $i++) {
-        $j = Start-Job -ScriptBlock $testScript -ArgumentList $tasks[$nextJob].params
-        $bgJobs[$j] = $nextJob;
-        $nextJob += 1
-    }
-
-    $failedTests = @()
-    while ($bgJobs.values.Count -gt 0) {
-        $finished = Wait-Job -Any -Timeout 10 -Job @($bgJobs.keys)
-
-        # redirect output
-        foreach ($j in $bgJobs.keys) {
-            Receive-Job $j | ForEach-Object { "$($tasks[$bgJobs.$j].name)  $_" }
+    try {
+        for ($i = 0; $i -lt $maxJobs; $i++) {
+            $j = Start-Job -ScriptBlock $testScript -ArgumentList $tasks[$nextJob].params
+            $bgJobs[$j] = $nextJob;
+            $nextJob += 1
         }
 
-        # clean up finished jobs and create new ones
-        if ($null -ne $finished) {
-            $testName = $tasks[$bgJobs.$finished].name
-            Write-Host
-            if ($finished.State -eq 'Failed') {
-                Write-Host -ForegroundColor Red  "$testName failed"
-                $global:Result = $finished.ChildJobs[0].JobStateInfo.Reason.ErrorRecord.TargetObject
-                $failedTests += $testName
-            } else {
-                Write-Host "$testName succeeded"
+        $failedTests = @()
+        while ($bgJobs.values.Count -gt 0) {
+            $finished = Wait-Job -Any -Timeout 10 -Job @($bgJobs.keys)
+
+            # redirect output
+            foreach ($j in $bgJobs.keys) {
+                Receive-Job $j | ForEach-Object { "$($tasks[$bgJobs.$j].name)  $_" }
             }
 
-            $bgJobs.Remove($finished)
-            Remove-Job $finished
-            if ($nextJob -lt $tasks.Count) {
-                $j = Start-Job -ScriptBlock $testScript -ArgumentList $tasks[$nextJob].params
-                $bgJobs[$j] = $nextJob;
-                $nextJob += 1
+            # clean up finished jobs and create new ones
+            if ($null -ne $finished) {
+                $testName = $tasks[$bgJobs.$finished].name
+                Write-Host
+                if ($finished.State -eq 'Failed') {
+                    Write-Host -ForegroundColor Red  "$testName failed"
+                    $global:Result = $finished.ChildJobs[0].JobStateInfo.Reason.ErrorRecord.TargetObject
+                    $failedTests += $testName
+                } else {
+                    Write-Host "$testName succeeded"
+                }
+
+                $bgJobs.Remove($finished)
+                Remove-Job $finished
+                if ($nextJob -lt $tasks.Count) {
+                    $j = Start-Job -ScriptBlock $testScript -ArgumentList $tasks[$nextJob].params
+                    $bgJobs[$j] = $nextJob;
+                    $nextJob += 1
+                }
+                Write-Host "$($bgJobs.Count) jobs running: $(($bgJobs.values | ForEach-Object {$tasks[$_].name}) -Join ", ")"
+                Write-Host "$($tasks.Count - $nextJob) jobs pending: $(($nextJob..$tasks.Count | ForEach-Object {$tasks[$_].name}) -Join ", ")"
+                if ($failedTests) {
+                    Write-Host -ForegroundColor Red  "$($failedTests.Count) jobs failed: $($failedTests -Join ", ")"
+                }
+                Write-Host
             }
-            Write-Host "$($bgJobs.Count) jobs running: $(($bgJobs.values | ForEach-Object {$tasks[$_].name}) -Join ", ")"
-            Write-Host "$($tasks.Count - $nextJob) jobs pending: $(($nextJob..$tasks.Count | ForEach-Object {$tasks[$_].name}) -Join ", ")"
-            if ($failedTests) {
-                Write-Host -ForegroundColor Red  "$($failedTests.Count) jobs failed: $($failedTests -Join ", ")"
-            }
-            Write-Host
+        }
+    } finally {
+        # on Ctrl+C, the jobs and the test processes they started would otherwise keep running
+        if ($bgJobs.Count -gt 0) {
+            Write-Host -ForegroundColor Yellow "Stopping $($bgJobs.Count) running job(s)"
+            $bgJobs.Keys | Stop-Job
+            $bgJobs.Keys | Remove-Job
         }
     }
 }
@@ -195,13 +197,17 @@ function Test([String] $target, [String] $configuration, [String[]] $frameworks,
     Write-Host "Scheduling Test Tasks"
     Write-Host
 
+    # TODO: remove once Microsoft.Testing.Platform ships the fix for https://github.com/microsoft/testfx/issues/12713
+    # (its telemetry thread crashes the test host at exit on Mono)
+    $env:TESTINGPLATFORM_TELEMETRY_OPTOUT = "1"
+
     $tasks = @()
     foreach ($framework in $frameworks) {
         # generate the runsettings file for the settings
         $runSettings = GenerateRunSettings $framework $platform $configuration $runIgnored
 
         function createTask($filtername, $filter) {
-            [Object[]] $args = @("$_BASEDIR/tests/IronPython.Tests/IronPython.Tests.csproj", '-f', "$framework", '-o', "$_BASEDIR/bin/$configuration/$framework", '-c', "$configuration", '--no-build', '-v', 'n', '-l', "trx;LogFileName=$filtername-$framework-$configuration-result.trx", '-s', "$runSettings", "--filter=$filter");
+            [Object[]] $args = @('--project', "$_BASEDIR/tests/IronPython.Tests/IronPython.Tests.csproj", '-f', "$framework", '-c', "$configuration", '--no-build', '--output', 'Detailed', '--show-stdout', 'All', '--show-stderr', 'All', '--report-trx', '--report-trx-filename', "$filtername-$framework-$configuration-result.trx", '--results-directory', "$_BASEDIR/tests/IronPython.Tests/TestResults", '--settings', "$runSettings", '--filter', "$filter");
             Write-Host "Enqueue [$framework $filtername]:"
             Write-Host "dotnet test $args"
             Write-Host
@@ -220,9 +226,9 @@ function Test([String] $target, [String] $configuration, [String[]] $frameworks,
             "cpython"    { $tasks += createTask "cpython" "TestCategory=CPython" }
             default      {
                 if ($filter.ToLower().StartsWith('ironpython')) {
-                    $tasks += createTask "query" "TestCategory=IronPython&Name=$framework.$filter"
+                    $tasks += createTask "query" "TestCategory=IronPython&Name=$framework.IronPython$($filter.Substring(10))"
                 } elseif ($filter.ToLower().StartsWith('cpython')) {
-                    $tasks += createTask "query" "TestCategory=CPython&Name=$framework.$filter"
+                    $tasks += createTask "query" "TestCategory=CPython&Name=$framework.CPython$($filter.Substring(7))"
                 } else {
                     $tasks += createTask "query" $filter
                 }
@@ -234,6 +240,69 @@ function Test([String] $target, [String] $configuration, [String[]] $frameworks,
         RunTestTasksInForeground $tasks
     } else {
         RunTestTasks $tasks
+    }
+}
+
+function Ngen([String] $configuration) {
+    if ($global:isUnix) {
+        Write-Warning "ngen is only available on Windows"
+        return
+    }
+
+    $binDir = [System.IO.Path]::Combine($_BASEDIR, "bin", $configuration, "net462")
+    $frameworkDir = [System.IO.Path]::Combine($env:SystemRoot, "Microsoft.NET")
+
+    # ipy.exe is AnyCPU so ngen needs to match the bitness of the process it will run as
+    $targets = @(
+        @{ exe = "ipy.exe"; framework = $(if ([System.Environment]::Is64BitOperatingSystem) { "Framework64" } else { "Framework" }) },
+        @{ exe = "ipy32.exe"; framework = "Framework" }
+    )
+
+    foreach ($target in $targets) {
+        $exePath = [System.IO.Path]::Combine($binDir, $target.exe)
+        if (!(Test-Path $exePath)) {
+            Write-Error "Could not find $exePath, build the $configuration configuration first"
+            $global:Result = -1
+            return
+        }
+
+        $ngen = [System.IO.Path]::Combine($frameworkDir, $target.framework, "v4.0.30319", "ngen.exe")
+
+        # installing the exe also compiles its static dependencies (IronPython, Microsoft.Scripting, etc.),
+        & $ngen install $exePath /nologo
+        if ($LastExitCode -ne 0) { $global:Result = $LastExitCode }
+
+        # but modules loaded at runtime have to be listed explicitly and bound using the exe's configuration
+        $assemblies = @([System.IO.Path]::Combine($binDir, "IronPython.Modules.dll")) + @(Get-ChildItem -Path ([System.IO.Path]::Combine($binDir, "DLLs")) -Filter "IronPython.*.dll" | ForEach-Object { $_.FullName })
+        foreach ($assembly in $assemblies) {
+            & $ngen install $assembly /ExeConfig:$exePath /nologo
+            if ($LastExitCode -ne 0) { $global:Result = $LastExitCode }
+        }
+    }
+}
+
+function ReadyToRun([String] $configuration, [String[]] $frameworks) {
+    foreach ($framework in $frameworks) {
+        if ($framework -eq "net462") {
+            Write-Warning "ReadyToRun is not available for $framework, use the ngen target instead"
+            continue
+        }
+
+        $binDir = [System.IO.Path]::Combine($_BASEDIR, "bin", $configuration, $framework)
+        $workDir = [System.IO.Path]::Combine($_BASEDIR, "obj", "ReadyToRun", $configuration, $framework)
+        $publishDir = [System.IO.Path]::Combine($workDir, "publish")
+
+        # publishing for a specific runtime also produces runtime specific deps.json/runtimeconfig.json files
+        # so build and publish to a separate folder and only copy the precompiled assemblies over the portable build
+        dotnet publish ([System.IO.Path]::Combine($_BASEDIR, "src", "executables", "IronPython.Console", "IronPython.Console.csproj")) -c $configuration -f $framework --use-current-runtime --self-contained false -p:PublishReadyToRun=true "-p:BaseOutputPath=$([System.IO.Path]::Combine($workDir, "build"))/" -o $publishDir -nologo -v minimal
+        if ($LastExitCode -ne 0) {
+            $global:Result = $LastExitCode
+            continue
+        }
+
+        foreach ($assembly in @("ipy.dll", "IronPython.dll", "IronPython.Modules.dll", "Microsoft.Dynamic.dll", "Microsoft.Scripting.dll", "Microsoft.Scripting.Metadata.dll")) {
+            Copy-Item -Path ([System.IO.Path]::Combine($publishDir, $assembly)) -Destination $binDir -Force
+        }
     }
 }
 
@@ -256,7 +325,7 @@ function Purge() {
 
     Write-Verbose "Deleting packaging artifacts..."
     foreach ($dir in @("Release", "Debug")) {
-        if (Test-Path (Join-Path $_BASEDIR "Package" $dir -OutVariable targetPath)) {
+        if (Test-Path (Join-Path $_BASEDIR "dist" $dir -OutVariable targetPath)) {
             Remove-Item -Path $targetPath -Force -Recurse
         }
     }
@@ -268,18 +337,6 @@ function Purge() {
 }
 
 switch -wildcard ($target) {
-    # debug targets
-    "restore-debug" { Main "RestoreReferences" "Debug" }
-    "debug"         { Main "Build" "Debug" }
-    "clean-debug"   { Main "Clean" "Debug" }
-    "stage-debug"   { Main "Stage" "Debug" }
-    "package-debug" { Main "Package" "Debug" }
-    "test-debug-*"  { Test $target.Substring(11) "Debug" $frameworks $platform; break }
-    "test-debug"    { Test "all" "Debug" $frameworks $platform; break }
-
-    # release targets
-    "release"       { Main "Build" "Release" }
-
     # general targets
     "restore"       { Main "RestoreReferences" $configuration }
     "build"         { Main "Build" $configuration }
@@ -290,12 +347,8 @@ switch -wildcard ($target) {
     "test"          { Test "all" $configuration $frameworks $platform; break }
 
     # utility targets
-    "ngen"          {
-        if(!$global:isUnix) {
-            $imagePath = [System.IO.Path]::Combine($_BASEDIR, "bin\$configuration\net462\ipy.exe")
-            & "${env:SystemRoot}\Microsoft.NET\Framework\v4.0.30319\ngen.exe" install $imagePath
-        }
-    }
+    "ngen"          { Ngen $configuration }
+    "readytorun"    { ReadyToRun $configuration $frameworks }
     "purge"         { Purge }
 
     default { Write-Error "No target '$target'" ; Exit -1 }

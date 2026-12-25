@@ -483,6 +483,18 @@ namespace IronPython.Runtime {
 
         public string hex() => Bytes.ToHex(_bytes.AsByteSpan()); // new in CPython 3.5
 
+        // new in CPython 3.8
+        public string hex([NotNone] string sep, int bytes_per_sep = 1) {
+            if (sep.Length != 1) throw PythonOps.ValueError($"{nameof(sep)} must be length 1");
+            return Bytes.ToHex(_bytes.AsByteSpan(), sep[0], bytes_per_sep);
+        }
+
+        // new in CPython 3.8
+        public string hex([BytesLike, NotNone] IList<byte> sep, int bytes_per_sep = 1) {
+            if (sep.Count != 1) throw PythonOps.ValueError($"{nameof(sep)} must be length 1");
+            return Bytes.ToHex(_bytes.AsByteSpan(), (char)sep[0], bytes_per_sep);
+        }
+
         public int index([BytesLike, NotNone] IList<byte> sub) {
             lock (this) {
                 return index(sub, 0, _bytes.Count);
@@ -544,6 +556,13 @@ namespace IronPython.Runtime {
             }
         }
 
+        // new in Python 3.7
+        public bool isascii() {
+            lock (this) {
+                return _bytes.IsAscii();
+            }
+        }
+
         public bool isdigit() {
             lock (this) {
                 return _bytes.IsDigit();
@@ -585,8 +604,8 @@ namespace IronPython.Runtime {
         /// in the sequence seq. The separator between elements is the 
         /// string providing this method
         /// </summary>
-        public ByteArray join(object? iterable) {
-            IEnumerator seq = PythonOps.GetEnumerator(iterable);
+        public ByteArray join(CodeContext context, object? iterable) {
+            IEnumerator seq = PythonOps.GetEnumerator(context, iterable);
             if (!seq.MoveNext()) {
                 return new ByteArray();
             }
@@ -1079,7 +1098,7 @@ namespace IronPython.Runtime {
 
         private string Repr() {
             lock (this) {
-                return "bytearray(" + _bytes.BytesRepr() + ")";
+                return PythonOps.GetPythonTypeName(this) +  "(" + _bytes.BytesRepr() + ")";
             }
         }
 

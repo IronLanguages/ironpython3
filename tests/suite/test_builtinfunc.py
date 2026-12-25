@@ -67,6 +67,56 @@ class BuiltinsTest2(IronPythonTestCase):
         self.assertTrue(not callable(C.x))
         self.assertTrue(not callable(__builtins__))
 
+    def test_getattr_preserves_attribute_error(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1353
+        calls = []
+        class GetAttr:
+            def __getattr__(self, name):
+                calls.append(name)
+                raise AttributeError("from __getattr__", name)
+
+        class GetAttribute:
+            def __getattribute__(self, name):
+                raise AttributeError("from __getattribute__")
+
+        class Property:
+            @property
+            def x(self):
+                raise AttributeError("from property")
+
+        class Meta(type):
+            def __getattr__(cls, name):
+                raise AttributeError("from metaclass")
+
+        class WithMeta(metaclass=Meta): pass
+
+        for obj, args in [(GetAttr(), ("from __getattr__", "x")), (GetAttribute(), ("from __getattribute__",)),
+                          (Property(), ("from property",)), (WithMeta, ("from metaclass",))]:
+            with self.assertRaises(AttributeError) as cm:
+                getattr(obj, 'x')
+            self.assertEqual(cm.exception.args, args)
+        self.assertEqual(calls, ['x']) # __getattr__ is invoked only once
+
+        # the default value and hasattr are not affected
+        for obj in (GetAttr(), GetAttribute(), Property(), WithMeta):
+            self.assertEqual(getattr(obj, 'x', 'default'), 'default')
+            self.assertFalse(hasattr(obj, 'x'))
+
+        # other lookups of an attribute by name preserve the exception as well
+        import operator
+        for lookup in (operator.attrgetter('x'), operator.methodcaller('x'), '{0.x}'.format):
+            with self.assertRaises(AttributeError) as cm:
+                lookup(Property())
+            self.assertEqual(cm.exception.args, ("from property",))
+
+        # same message as the attribute access operator for a missing attribute
+        for obj in (object(), 1, int, sys, None):
+            with self.assertRaises(AttributeError) as dot:
+                obj.nope
+            with self.assertRaises(AttributeError) as func:
+                getattr(obj, 'nope')
+            self.assertEqual(str(func.exception), str(dot.exception))
+
     def test_callable_oldclass(self):
         # for class instances, callable related to whether the __call__ attribute is defined.
         # This can be mutated at runtime.
@@ -318,9 +368,14 @@ class BuiltinsTest2(IronPythonTestCase):
         self.assertEqual(max(1, 2.0, 3), 3)
         self.assertEqual(max(1.0, 2, 3), 3)
 
-        self.assertRaises(TypeError, max)
+        self.assertRaisesRegex(TypeError, "expected", max)
+        self.assertRaisesRegex(TypeError, "expected", max, key=int)
+        self.assertRaisesRegex(TypeError, "expected", max, default=None)
+        self.assertRaisesRegex(TypeError, "expected", max, default=None, key=int)
         self.assertRaises(TypeError, max, 42)
-        self.assertRaises(ValueError, max, ())
+        self.assertRaisesRegex(ValueError, "empty", max, ())
+        self.assertRaisesRegex(ValueError, "empty", max, iter(()))
+        self.assertRaisesRegex(ValueError, "empty", max, (), key=neg)
         self.assertRaises(TypeError, max, (1, 2), None)
         class BadSeq:
             def __getitem__(self, index):
@@ -358,6 +413,20 @@ class BuiltinsTest2(IronPythonTestCase):
         f = keys.__getitem__
         self.assertEqual(max(data, key=f), sorted(reversed(data), key=f)[-1])
 
+        # iterator with default and no key
+        self.assertEqual(max(iter([2, 1, 0]), default=None), 2)
+        self.assertEqual(max(iter([]), default=None), None)
+        self.assertEqual(max([], key=None, default=1), 1)
+
+        # first max item wins
+        self.assertIs(type(max(1, 1.0)), int)
+        self.assertIs(type(max(1, 1.0, key=neg)), int)
+        self.assertIs(type(max([1, 1.0])), int)
+        self.assertIs(type(max(0, 1, 1.0)), int)
+        self.assertIs(type(max(0, 1, 1.0, key=abs)), int)
+        self.assertIs(type(max([0, 1, 1.0], key=abs)), int)
+        self.assertTrue(math.isnan(max(float('nan'), 1)))
+        self.assertEqual(max(1, float('nan')), 1)
 
     def test_min(self):
         self.assertEqual(min('123123'), '1')
@@ -369,9 +438,14 @@ class BuiltinsTest2(IronPythonTestCase):
         self.assertEqual(min(1, 2.0, 3), 1)
         self.assertEqual(min(1.0, 2, 3), 1.0)
 
-        self.assertRaises(TypeError, min)
+        self.assertRaisesRegex(TypeError, "expected", min)
+        self.assertRaisesRegex(TypeError, "expected", min, key=int)
+        self.assertRaisesRegex(TypeError, "expected", min, default=None)
+        self.assertRaisesRegex(TypeError, "expected", min, default=None, key=int)
         self.assertRaises(TypeError, min, 42)
-        self.assertRaises(ValueError, min, ())
+        self.assertRaisesRegex(ValueError, "empty", min, ())
+        self.assertRaisesRegex(ValueError, "empty", min, iter(()))
+        self.assertRaisesRegex(ValueError, "empty", min, (), key=neg)
         class BadSeq:
             def __getitem__(self, index):
                 raise ValueError
@@ -409,6 +483,21 @@ class BuiltinsTest2(IronPythonTestCase):
         keys = dict((elem, random.randrange(50)) for elem in data)
         f = keys.__getitem__
         self.assertEqual(min(data, key=f), sorted(data, key=f)[0])
+
+        # iterator with default and no key
+        self.assertEqual(min(iter([0, 1, 2]), default=None), 0)
+        self.assertEqual(min(iter([]), default=None), None)
+        self.assertEqual(min([], key=None, default=1), 1)
+
+        # first min item wins
+        self.assertIs(type(min(1, 1.0)), int)
+        self.assertIs(type(min(1, 1.0, key=neg)), int)
+        self.assertIs(type(min([1, 1.0])), int)
+        self.assertIs(type(min(2, 1, 1.0)), int)
+        self.assertIs(type(min(2, 1, 1.0, key=abs)), int)
+        self.assertIs(type(min([2, 1, 1.0], key=abs)), int)
+        self.assertTrue(math.isnan(min(float('nan'), 1)))
+        self.assertEqual(min(1, float('nan')), 1)
 
     def test_abs(self):
         self.assertRaises(TypeError,abs,None)
@@ -542,6 +631,15 @@ class BuiltinsTest2(IronPythonTestCase):
             self.fail("Unreachable code reached")
         except NameError:
             pass
+
+        # https://github.com/IronLanguages/ironpython3/issues/1841
+        # leading blank lines and comments are skipped
+        self.assertEqual(eval(" 42"), 42)
+        self.assertEqual(eval("\t42"), 42)
+        self.assertEqual(eval("\n42"), 42)
+        self.assertEqual(eval("\n\n  \n# comment\n42\n\n"), 42)
+        self.assertEqual(eval(compile("\n42", "<string>", "eval")), 42)
+        self.assertRaises(IndentationError, eval, "\t\n 42")
 
         # test one of each expression in all sorts of combinations
         foo = 1
@@ -693,7 +791,7 @@ class BuiltinsTest2(IronPythonTestCase):
             sys.stdout = sys.__stdout__
 
         for code in ["abc" + chr(0) + "def", chr(0) + "def", "def" + chr(0)]:
-            self.assertRaises(TypeError, compile, code, 'f', 'exec')
+            self.assertRaises(SyntaxError if sys.version_info >= (3, 11) else ValueError if sys.version_info >= (3, 5) else TypeError, compile, code, 'f', 'exec')
 
     def test_str_none(self):
         class foo(object):

@@ -45,7 +45,7 @@ namespace IronPython.Compiler {
         private SourceUnit _sourceUnit;
 
         /// <summary>
-        /// Language features initialized on parser construction and possibly updated during parsing. 
+        /// Language features initialized on parser construction and possibly updated during parsing.
         /// The code can set the language features (e.g. "from __future__ import division").
         /// </summary>
         private ModuleOptions _languageFeatures;
@@ -59,6 +59,7 @@ namespace IronPython.Compiler {
         private string _privatePrefix;
         private bool _parsingStarted, _allowIncomplete;
         private bool _inLoop, _inFinally, _inFinallyLoop;
+        private bool _hasNamedExpressions, _hasStarExpressions;
         private SourceCodeReader _sourceReader;
         private int _errorCode;
         private readonly CompilerContext _context;
@@ -140,7 +141,10 @@ namespace IronPython.Compiler {
             var sourceUnit = DefaultContext.DefaultPythonContext.CreateSnippet("(" + code + ")", "<string>", SourceCodeKind.Expression);
             var context = new CompilerContext(sourceUnit, _context.Options, _context.Errors, _context.ParserSink);
             using var parser = CreateParser(context, new PythonOptions());
+            parser._privatePrefix = _privatePrefix; // private names are mangled as in the surrounding code
             var ast = parser.ParseSingleStatement();
+            _hasNamedExpressions |= !ast.SkipNamedExpressionCheck;
+            _hasStarExpressions |= !ast.SkipStarredExpressionCheck;
             ExpressionStatement? statement = null;
             if (parser.ErrorCode == 0) {
                 statement = ast.Body as ExpressionStatement;
@@ -223,6 +227,9 @@ namespace IronPython.Compiler {
                 lineLocs = newLineMapping.ToArray();
             }
             res.ParsingFinished(lineLocs, ret, _languageFeatures);
+            res.SkipNamedExpressionCheck = !_hasNamedExpressions;
+            res.SkipStarredExpressionCheck = !_hasStarExpressions;
+            _hasNamedExpressions = _hasStarExpressions = false;
 
             return res;
         }
@@ -246,7 +253,7 @@ namespace IronPython.Compiler {
                 // TODO: move from source unit  .TrimStart(' ', '\t')
                 _globalParent = new PythonAst(false, _languageFeatures, false, _context);
                 ReturnStatement ret = new ReturnStatement(ParseTestListAsExpression());
-                ret.SetLoc(_globalParent, 0, 0);
+                ret.SetLoc(_globalParent, ret.Expression.IndexSpan);
                 return FinishParsing(ret);
             } catch (DecoderFallbackException dfe) {
                 throw BadSourceError(dfe);
@@ -376,7 +383,7 @@ namespace IronPython.Compiler {
                 Severity.FatalError);
         }
 
-        #endregion        
+        #endregion
 
         #region LL(1) Parsing
 
@@ -393,9 +400,14 @@ namespace IronPython.Compiler {
         }
 
         private string ReadName() {
+            string name = ReadUnmangledName();
+            return name is null ? null : FixName(name);
+        }
+
+        private string ReadUnmangledName() {
             if (PeekToken() is NameToken n) {
                 NextToken();
-                return FixName(n.Name);
+                return n.Name;
             }
 
             ReportSyntaxError(_lookahead);
@@ -403,7 +415,7 @@ namespace IronPython.Compiler {
         }
 
         //stmt: simple_stmt | compound_stmt
-        //compound_stmt: if_stmt | while_stmt | for_stmt | try_stmt | with_stmt | funcdef | classdef | decorated | async_stmt        
+        //compound_stmt: if_stmt | while_stmt | for_stmt | try_stmt | with_stmt | funcdef | classdef | decorated | async_stmt
         private Statement ParseStmt() {
             switch (PeekToken().Kind) {
                 case TokenKind.KeywordIf:
@@ -447,6 +459,7 @@ namespace IronPython.Compiler {
                         // implies a new line
                         break;
                     } else if (!MaybeEat(TokenKind.Semicolon)) {
+                        CheckLegacyPrintExec(l[^1]);
                         EatNewLine();
                         break;
                     }
@@ -456,16 +469,30 @@ namespace IronPython.Compiler {
                 SuiteStatement ret = new SuiteStatement(stmts);
                 ret.SetLoc(_globalParent, start, stmts[stmts.Length - 1].EndIndex);
                 return ret;
-            } else if (!MaybeEat(TokenKind.EndOfFile) && !EatNewLine()) {
-                // error handling, make sure we're making forward progress
-                NextToken();
+            } else if (!MaybeEat(TokenKind.EndOfFile)) {
+                CheckLegacyPrintExec(s);
+                if (!EatNewLine()) {
+                    // error handling, make sure we're making forward progress
+                    NextToken();
+                }
             }
             return s;
+
+            // Reports a legacy print/exec statement instead of a generic syntax error
+            void CheckLegacyPrintExec(Statement stmt) {
+                if (!PeekToken(TokenKind.NewLine) && stmt is ExpressionStatement { Expression: NameExpression { Name: "print" or "exec" } name }) {
+                    // only report if the rest is a valid argument list
+                    var expr = ParseTestListStarExpr();
+                    if (_errorCode == 0) {
+                        ReportSyntaxError(name.StartIndex, expr.EndIndex, $"Missing parentheses in call to '{name.Name}'. Did you mean {name.Name}(...)?");
+                    }
+                }
+            }
         }
 
         /*
         small_stmt: expr_stmt | del_stmt | pass_stmt | flow_stmt | import_stmt | global_stmt | nonlocal_stmt | assert_stmt
-        
+
         del_stmt: 'del' exprlist
         pass_stmt: 'pass'
         flow_stmt: break_stmt | continue_stmt | return_stmt | raise_stmt | yield_stmt
@@ -557,13 +584,6 @@ namespace IronPython.Compiler {
 
         // yield_stmt: yield_expr
         private Statement ParseYieldStmt() {
-            // For yield statements, continue to enforce that it's currently in a function. 
-            // This gives us better syntax error reporting for yield-statements than for yield-expressions.
-            FunctionDefinition current = CurrentFunction;
-            if (current == null) {
-                ReportSyntaxError(IronPython.Resources.MisplacedYield);
-            }
-
             Eat(TokenKind.KeywordYield);
 
             // See Pep 342: a yield statement is now just an expression statement around a yield expression.
@@ -577,7 +597,7 @@ namespace IronPython.Compiler {
 
         /// <summary>
         /// Peek if the next token is a 'yield' and parse a yield expression. Else return null.
-        /// 
+        ///
         /// Called w/ yield already eaten.
         /// </summary>
         /// <returns>A yield expression if present, else null. </returns>
@@ -589,7 +609,7 @@ namespace IronPython.Compiler {
             // Mark that this function is actually a generator.
             // If we're in a generator expression, then we don't have a function yet.
             //    g=((yield i) for i in range(5))
-            // In that acse, the genexp will mark IsGenerator. 
+            // In that case, the genexp will mark IsGenerator.
             FunctionDefinition current = CurrentFunction;
             if (current != null) {
                 current.IsGenerator = true;
@@ -761,7 +781,7 @@ namespace IronPython.Compiler {
             }
         }
 
-        // import_stmt: 'import' module ['as' name"] (',' module ['as' name])*        
+        // import_stmt: 'import' module ['as' name"] (',' module ['as' name])*
         // name: identifier
         private ImportStatement ParseImportStmt() {
             Eat(TokenKind.KeywordImport);
@@ -834,8 +854,8 @@ namespace IronPython.Compiler {
 
 
         // 'from' relative_module 'import' identifier ['as' name] (',' identifier ['as' name]) *
-        // 'from' relative_module 'import' '(' identifier ['as' name] (',' identifier ['as' name])* [','] ')'        
-        // 'from' module 'import' "*"                                        
+        // 'from' relative_module 'import' '(' identifier ['as' name] (',' identifier ['as' name])* [','] ')'
+        // 'from' module 'import' "*"
         private FromImportStatement ParseFromImportStmt() {
             Eat(TokenKind.KeywordFrom);
             var start = GetStart();
@@ -1032,7 +1052,7 @@ namespace IronPython.Compiler {
             Eat(TokenKind.KeywordClass);
 
             var start = GetStart();
-            string name = ReadName();
+            string name = ReadUnmangledName();
             if (name == null) {
                 // no name, assume there's no class.
                 return new ClassDefinition(string.Empty, null, null, ErrorStmt());
@@ -1046,10 +1066,13 @@ namespace IronPython.Compiler {
             }
             var mid = GetEnd();
 
+            // the class is bound to its name mangled as in the surrounding class
+            string bindingName = FixName(name);
+
             // Save private prefix
             string savedPrefix = SetPrivatePrefix(name);
 
-            var ret = new ClassDefinition(name, bases, keywords);
+            var ret = new ClassDefinition(name, bases, keywords) { BindingName = bindingName };
             PushClass(ret);
 
             // Parse the class body
@@ -1118,7 +1141,7 @@ namespace IronPython.Compiler {
                 res = cls;
             } else if (PeekToken() == Tokens.KeywordAsyncToken) {
                 Eat(TokenKind.KeywordAsync);
-                FunctionDefinition fnc = ParseFuncDef(true);
+                FunctionDefinition fnc = ParseFuncDef(asyncStart: GetStart());
                 fnc.Decorators = decorators.ToArray();
                 res = fnc;
             } else {
@@ -1131,11 +1154,13 @@ namespace IronPython.Compiler {
 
         // funcdef: [decorators] 'def' NAME parameters ':' suite
         // parameters: '(' [typedargslist] ')'
-        // this gets called with "def" as the look-ahead
-        private FunctionDefinition ParseFuncDef(bool isAsync = false) {
+        // this gets called with "def" as the look-ahead; asyncStart is the start of the preceding 'async' keyword, if any
+        private FunctionDefinition ParseFuncDef(int? asyncStart = null) {
+            bool isAsync = asyncStart.HasValue;
             Eat(TokenKind.KeywordDef);
-            var start = GetStart();
-            string name = ReadName();
+            var start = asyncStart ?? GetStart();   // like in CPython, an async function starts at its 'async' keyword
+            string name = ReadUnmangledName();
+            string bindingName = name is null ? null : FixName(name);
 
             Eat(TokenKind.LeftParenthesis);
 
@@ -1147,7 +1172,7 @@ namespace IronPython.Compiler {
             FunctionDefinition ret;
             if (parameters == null) {
                 // error in parameters
-                ret = new FunctionDefinition(name, Array.Empty<Parameter>(), isAsync);
+                ret = new FunctionDefinition(name, Array.Empty<Parameter>(), isAsync) { BindingName = bindingName };
                 ret.SetLoc(_globalParent, start, lEnd);
                 return ret;
             }
@@ -1160,7 +1185,7 @@ namespace IronPython.Compiler {
             var rStart = GetStart();
             var rEnd = GetEnd();
 
-            ret = new FunctionDefinition(name, parameters, isAsync);
+            ret = new FunctionDefinition(name, parameters, isAsync) { BindingName = bindingName };
             PushFunction(ret);
 
             Statement body = ParseClassOrFuncBody();
@@ -1201,6 +1226,7 @@ namespace IronPython.Compiler {
             HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
             bool needDefault = false;
             bool readMultiply = false;
+            bool readTrueDivide = false;
             bool hasKeywordOnlyParameter = false;
             // we want these to be the last two parameters
             Parameter listParameter = null;
@@ -1221,7 +1247,14 @@ namespace IronPython.Compiler {
                     break;
                 }
 
-                if (MaybeEat(TokenKind.Multiply)) {
+                if (MaybeEat(TokenKind.TrueDivide)) { // accept syntax for positional-only parameters from Python 3.8
+                    if (position == 0 || readMultiply || readTrueDivide) {
+                        ReportSyntaxError(_lookahead);
+                        return null;
+                    }
+
+                    readTrueDivide = true;
+                } else if (MaybeEat(TokenKind.Multiply)) {
                     if (readMultiply) {
                         ReportSyntaxError(_lookahead);
                         return null;
@@ -1328,7 +1361,7 @@ namespace IronPython.Compiler {
             return ParseLambdaHelperEnd(func, expr);
         }
 
-        // Helpers for parsing lambda expressions. 
+        // Helpers for parsing lambda expressions.
         // Usage
         //   FunctionDefinition f = ParseLambdaHelperStart(string);
         //   Expression expr = ParseXYZ();
@@ -1349,7 +1382,7 @@ namespace IronPython.Compiler {
         }
 
         private Expression ParseLambdaHelperEnd(FunctionDefinition func, Expression expr) {
-            // Pep 342 in Python 2.5 allows Yield Expressions, which can occur inside a Lambda body. 
+            // Pep 342 in Python 2.5 allows Yield Expressions, which can occur inside a Lambda body.
             // In this case, the lambda is a generator and will yield it's final result instead of just return it.
             Statement body;
             if (func.IsGenerator) {
@@ -1377,7 +1410,7 @@ namespace IronPython.Compiler {
         private WhileStatement ParseWhileStmt() {
             Eat(TokenKind.KeywordWhile);
             var start = GetStart();
-            Expression expr = ParseTest();
+            Expression expr = ParseNamedExprTest();
             var mid = GetEnd();
             Statement body = ParseLoopSuite();
             Statement else_ = null;
@@ -1409,17 +1442,16 @@ namespace IronPython.Compiler {
             var withItem = ParseWithItem();
             List<WithItem> items = null;
             while (MaybeEat(TokenKind.Comma)) {
-                if (items == null) {
+                if (items is null) {
                     items = new List<WithItem>();
                 }
 
                 items.Add(ParseWithItem());
             }
 
-
             var header = GetEnd();
             Statement body = ParseSuite();
-            if (items != null) {
+            if (items is not null) {
                 for (int i = items.Count - 1; i >= 0; i--) {
                     var curItem = items[i];
                     var innerWith = new WithStatement(curItem.ContextManager, curItem.Variable, body);
@@ -1448,16 +1480,87 @@ namespace IronPython.Compiler {
         }
 
         // async_stmt: 'async' (funcdef | with_stmt | for_stmt)
-        private Statement ParseAsyncStmt() {
+        private Statement ParseAsyncStmt(bool onlyAllowDef = false) {
             Eat(TokenKind.KeywordAsync);
-            ReportSyntaxError("invalid syntax");
+            var start = GetStart();
 
-            if (PeekToken().Kind == TokenKind.KeywordDef) {
-                FunctionDefinition def = ParseFuncDef(true);
-                return def;
+            switch (PeekToken().Kind) {
+                case TokenKind.KeywordDef:
+                    return ParseFuncDef(asyncStart: start);
+                case TokenKind.KeywordWith:
+                    if (onlyAllowDef) goto default;
+                    return ParseAsyncWithStmt(start);
+                case TokenKind.KeywordFor:
+                    if (onlyAllowDef) goto default;
+                    return ParseAsyncForStmt(start);
+                default:
+                    ReportSyntaxError("invalid syntax");
+                    return null;
+            }
+        }
+
+        private AsyncWithStatement ParseAsyncWithStmt(int asyncStart) {
+            FunctionDefinition current = CurrentFunction;
+            if (current == null || !current.IsAsync) {
+                ReportSyntaxError("'async with' outside async function");
             }
 
-            return null;
+            Eat(TokenKind.KeywordWith);
+
+            var withItem = ParseWithItem();
+            List<WithItem> items = null;
+            while (MaybeEat(TokenKind.Comma)) {
+                if (items is null) {
+                    items = new List<WithItem>();
+                }
+
+                items.Add(ParseWithItem());
+            }
+
+            var header = GetEnd();
+            Statement body = ParseSuite();
+            if (items is not null) {
+                for (int i = items.Count - 1; i >= 0; i--) {
+                    var curItem = items[i];
+                    var innerWith = new AsyncWithStatement(curItem.ContextManager, curItem.Variable, body);
+                    innerWith.HeaderIndex = header;
+                    innerWith.SetLoc(_globalParent, withItem.Start, GetEnd());
+                    body = innerWith;
+                    header = GetEnd();
+                }
+            }
+
+            AsyncWithStatement ret = new AsyncWithStatement(withItem.ContextManager, withItem.Variable, body);
+            ret.HeaderIndex = header;
+            ret.SetLoc(_globalParent, withItem.Start, GetEnd());
+            return ret;
+        }
+
+        private AsyncForStatement ParseAsyncForStmt(int asyncStart) {
+            FunctionDefinition current = CurrentFunction;
+            if (current == null || !current.IsAsync) {
+                ReportSyntaxError("'async for' outside async function");
+            }
+
+            Eat(TokenKind.KeywordFor);
+            var start = GetStart();
+
+            bool trailingComma;
+            List<Expression> l = ParseExprList(out trailingComma);
+
+            Expression lhs = MakeTupleOrExpr(l, trailingComma);
+            Eat(TokenKind.KeywordIn);
+            Expression list = ParseTestList();
+            var header = GetEnd();
+            Statement body = ParseLoopSuite();
+            Statement else_ = null;
+            if (MaybeEat(TokenKind.KeywordElse)) {
+                else_ = ParseSuite();
+            }
+            AsyncForStatement ret = new AsyncForStatement(lhs, list, body, else_);
+            ret.HeaderIndex = header;
+            ret.SetLoc(_globalParent, asyncStart, GetEnd());
+            return ret;
         }
 
         // for_stmt: 'for' exprlist 'in' testlist ':' suite ['else' ':' suite]
@@ -1545,9 +1648,25 @@ namespace IronPython.Compiler {
             return ret;
         }
 
+        private Expression ParseNamedExprTest() {
+            Expression expr = ParseTest();
+            if (MaybeEat(TokenKind.Walrus)) {
+                if (expr is not NameExpression name) {
+                    ReportSyntaxError(expr.StartIndex, expr.EndIndex, $"cannot use assignment expressions with {expr.NodeName}", ErrorCodes.SyntaxError | ErrorCodes.NoCaret);
+                    ParseTest();
+                    return new ErrorExpression();
+                }
+                NamedExpression ret = new(name, ParseTest());
+                ret.SetLoc(_globalParent, expr.StartIndex, ret.Value.EndIndex);
+                _hasNamedExpressions = true;
+                return ret;
+            }
+            return expr;
+        }
+
         private IfStatementTest ParseIfStmtTest() {
             var start = GetStart();
-            Expression expr = ParseTest();
+            Expression expr = ParseNamedExprTest();
             var header = GetEnd();
             Statement suite = ParseSuite();
             IfStatementTest ret = new IfStatementTest(expr, suite);
@@ -1711,7 +1830,8 @@ namespace IronPython.Compiler {
 
                     if (MaybeEat(TokenKind.Dedent)) break;
                     if (PeekToken().Kind == TokenKind.EndOfFile) {
-                        ReportSyntaxError("unexpected end of file");
+                        // don't report an induced error
+                        if (_errorCode == 0) ReportSyntaxError("unexpected end of file");
                         break; // error handling
                     }
                 }
@@ -1723,8 +1843,7 @@ namespace IronPython.Compiler {
             } else {
                 //  simple_stmt NEWLINE
                 //  ParseSimpleStmt takes care of the NEWLINE
-                Statement s = ParseSimpleStmt();
-                return s;
+                return ParseSimpleStmt();
             }
         }
 
@@ -1902,13 +2021,42 @@ namespace IronPython.Compiler {
             return new UnaryExpression(PythonOperator.Negate, ParseFactor());
         }
 
-        // power: atom trailer* ['**' factor]
+        // power: atom_expr ['**' factor]
         private Expression ParsePower() {
-            Expression ret = ParseAtom();
-            ret = AddTrailers(ret);
+            Expression ret = ParseAtomExpr();
             if (MaybeEat(TokenKind.Power)) {
                 var start = ret.StartIndex;
                 ret = new BinaryExpression(PythonOperator.Power, ret, ParseFactor());
+                ret.SetLoc(_globalParent, start, GetEnd());
+            }
+            return ret;
+        }
+
+        // atom_expr: ['await'] atom trailer*
+        private Expression ParseAtomExpr() {
+            var isAsync = MaybeEat(TokenKind.KeywordAwait);
+            if (isAsync) {
+                FunctionDefinition current = CurrentFunction;
+                if (current is null || !current.IsAsync) {
+                    ReportSyntaxError("'await' outside async function");
+                }
+#if !FEATURE_NET_ASYNC
+                // Under the generator-based async path, `await` desugars to `yield from`,
+                // so the enclosing function must be marked a generator.
+                // Under FEATURE_NET_ASYNC, the body is lowered through AsyncExpression and is *not* a Python generator
+                // so this mark assignment is being skipped here.
+                if (current is not null) {
+                    current.IsGenerator = true;
+                    current.GeneratorStop = GeneratorStop;
+                }
+#endif
+            }
+
+            Expression ret = ParseAtom();
+            ret = AddTrailers(ret);
+            if (isAsync) {
+                var start = ret.StartIndex;
+                ret = new AwaitExpression(ret);
                 ret.SetLoc(_globalParent, start, GetEnd());
             }
             return ret;
@@ -2105,6 +2253,7 @@ namespace IronPython.Compiler {
                             break;
                         case TokenKind.Constant:
                             // abc.1, abc"", abc 1L, abc 0j
+                            if (ret is NameExpression { Name: "print" or "exec" }) return ret; // let this pass, it'll be caught later
                             ReportSyntaxError("invalid syntax");
                             return Error();
                         default:
@@ -2117,7 +2266,7 @@ namespace IronPython.Compiler {
         }
 
         //subscriptlist: subscript (',' subscript)* [',']
-        //subscript: '.' '.' '.' | expression | [expression] ':' [expression] [sliceop]
+        //subscript: expression | [expression] ':' [expression] [sliceop]
         //sliceop: ':' [expression]
         private Expression ParseSubscriptList() {
             const TokenKind terminator = TokenKind.RightBracket;
@@ -2127,12 +2276,7 @@ namespace IronPython.Compiler {
             List<Expression> l = new List<Expression>();
             while (true) {
                 Expression e;
-                if (MaybeEat(TokenKind.Dot)) {
-                    var start = GetStart();
-                    Eat(TokenKind.Dot); Eat(TokenKind.Dot);
-                    e = new ConstantExpression(Ellipsis.Value);
-                    e.SetLoc(_globalParent, start, GetEnd());
-                } else if (MaybeEat(TokenKind.Colon)) {
+                if (MaybeEat(TokenKind.Colon)) {
                     e = FinishSlice(null, GetStart());
                 } else {
                     e = ParseTest();
@@ -2230,19 +2374,24 @@ namespace IronPython.Compiler {
             Token t = PeekToken();
             if (t.Kind != TokenKind.RightParenthesis && t.Kind != TokenKind.Multiply && t.Kind != TokenKind.Power) {
                 var start = GetStart();
-                Expression e = ParseTest();
+                Expression e = ParseNamedExprTest();
                 if (e is ErrorExpression) {
                     return null;
                 }
 
-                if (MaybeEat(TokenKind.Assign)) {               //  Keyword argument
-                    a = FinishKeywordArgument(e);
-                } else if (PeekToken(Tokens.KeywordForToken)) {    //  Generator expression
+                // Generator expression
+                if (PeekToken(Tokens.KeywordForToken)) {
                     a = ParseGeneratorExpression(e);
                     Eat(TokenKind.RightParenthesis);
                     a.SetLoc(_globalParent, start, GetEnd());
                     ParserSink?.EndParameters(GetSourceSpan());
-                    return new Node[1] { a };       //  Generator expression is the argument
+                    return new Node[1] { a }; // Generator expression is the argument
+                }
+
+                if (e is NamedExpression) {
+                    a = e;
+                } else if (MaybeEat(TokenKind.Assign)) { // Keyword argument
+                    a = FinishKeywordArgument(e);
                 } else {
                     a = e;
                 }
@@ -2303,6 +2452,7 @@ namespace IronPython.Compiler {
                 Node a;
                 if (MaybeEat(TokenKind.Multiply)) {
                     var start = GetStart();
+                    // no _hasStarExpressions: *args in a call or class bases is always valid, so StarredExpressionChecker has nothing to report
                     a = new StarredExpression(ParseTest());
                     a.SetLoc(_globalParent, start, GetEnd());
                 } else if (MaybeEat(TokenKind.Power)) {
@@ -2310,8 +2460,10 @@ namespace IronPython.Compiler {
                     a = new Keyword(null, e);
                     a.SetLoc(_globalParent, e.StartIndex, e.EndIndex);
                 } else {
-                    var e = ParseTest();
-                    if (MaybeEat(TokenKind.Assign)) {
+                    var e = ParseNamedExprTest();
+                    if (e is NamedExpression) {
+                        a = e;
+                    } else if (MaybeEat(TokenKind.Assign)) {
                         a = FinishKeywordArgument(e);
                         CheckUniqueArgument(l, (Keyword)a);
                     } else {
@@ -2384,6 +2536,7 @@ namespace IronPython.Compiler {
             var start = GetStart();
             var expr = new StarredExpression(ParseExpr());
             expr.SetLoc(_globalParent, start, GetEnd());
+            _hasStarExpressions = true;
             return expr;
         }
 
@@ -2452,7 +2605,7 @@ namespace IronPython.Compiler {
                 if (PeekToken(TokenKind.Multiply)) {
                     expr = ParseStarExpr();
                 } else if (!NeverTestToken(PeekToken())) {
-                    expr = ParseTest();
+                    expr = ParseNamedExprTest();
                 } else {
                     break;
                 }
@@ -2492,7 +2645,7 @@ namespace IronPython.Compiler {
                 try {
                     _allowIncomplete = true;
 
-                    var expr = PeekToken(TokenKind.Multiply) ? ParseStarExpr() : ParseTest();
+                    var expr = PeekToken(TokenKind.Multiply) ? ParseStarExpr() : ParseNamedExprTest();
                     if (MaybeEat(TokenKind.Comma)) {
                         // "(" expression "," ...
                         ret = FinishExpressionListAsExpr(expr);
@@ -2539,7 +2692,7 @@ namespace IronPython.Compiler {
                     // Generator Expressions have an implicit function definition and yield around their expression.
                     //  (x for i in R)
                     // becomes:
-                    //   def f(): 
+                    //   def f():
                     //     for i in R: yield (x)
                     ExpressionStatement ys = new ExpressionStatement(new YieldExpression(expr));
                     ys.Expression.SetLoc(_globalParent, expr.IndexSpan);
@@ -2555,6 +2708,7 @@ namespace IronPython.Compiler {
             Parameter parameter = new Parameter("__gen_$_parm__", 0);
             FunctionDefinition func = new FunctionDefinition(fname, new Parameter[] { parameter }, root);
             func.IsGenerator = true;
+            func.IsGeneratorExpression = true;
             func.GeneratorStop = GeneratorStop;
             func.SetLoc(_globalParent, root.StartIndex, GetEnd());
             func.HeaderIndex = root.EndIndex;
@@ -2657,8 +2811,11 @@ namespace IronPython.Compiler {
 
                         setMembers?.Add(expr);
                     } else {
-                        Expression e1 = ParseTest();
+                        Expression e1 = ParseNamedExprTest();
                         if (MaybeEat(TokenKind.Colon)) { // dict literal
+                            if (e1 is NamedExpression) {
+                                ReportSyntaxError(GetStart(), GetEnd(), "invalid syntax");
+                            }
                             if (setMembers != null) {
                                 ReportSyntaxError("invalid syntax");
                             } else if (dictMembers == null) {
@@ -2676,7 +2833,7 @@ namespace IronPython.Compiler {
 
                             SliceExpression se = new SliceExpression(e1, e2, null);
                             se.SetLoc(_globalParent, e1.StartIndex, e2.EndIndex);
-                            dictMembers.Add(se);
+                            dictMembers?.Add(se);
                         } else { // set literal
                             if (dictMembers != null) {
                                 ReportSyntaxError("invalid syntax");
@@ -2826,7 +2983,7 @@ namespace IronPython.Compiler {
                     _allowIncomplete = true;
 
                     // (test|star_expr)
-                    var expr = PeekToken(TokenKind.Multiply) ? ParseStarExpr() : ParseTest();
+                    var expr = PeekToken(TokenKind.Multiply) ? ParseStarExpr() : ParseNamedExprTest();
 
                     // (comp_for | (',' (test|star_expr))* [','] )
 
@@ -2843,7 +3000,7 @@ namespace IronPython.Compiler {
                             if (PeekToken(TokenKind.Multiply)) {
                                 items.Add(ParseStarExpr());
                             } else if (!NeverTestToken(PeekToken())) {
-                                items.Add(ParseTest());
+                                items.Add(ParseNamedExprTest());
                             } else {
                                 // prevents the case of ','*
                                 break;
@@ -3048,13 +3205,13 @@ namespace IronPython.Compiler {
             List<Statement> l = new List<Statement>();
 
             //
-            // A future statement must appear near the top of the module. 
-            // The only lines that can appear before a future statement are: 
-            // - the module docstring (if any), 
-            // - comments, 
-            // - blank lines, and 
-            // - other future statements. 
-            // 
+            // A future statement must appear near the top of the module.
+            // The only lines that can appear before a future statement are:
+            // - the module docstring (if any),
+            // - comments,
+            // - blank lines, and
+            // - other future statements.
+            //
 
             MaybeEatNewLine();
 
@@ -3128,6 +3285,12 @@ namespace IronPython.Compiler {
                         }
                         return null;
 
+                    case TokenKind.KeywordAsync:
+                        parsingMultiLineCmpdStmt = true;
+                        s = ParseAsyncStmt(onlyAllowDef: true);
+                        EatEndOfInput();
+                        break;
+
                     case TokenKind.KeywordIf:
                     case TokenKind.KeywordWhile:
                     case TokenKind.KeywordFor:
@@ -3157,6 +3320,9 @@ namespace IronPython.Compiler {
         private Expression ParseTestListAsExpression() {
             StartParsing();
 
+            // skip leading blank lines and comments
+            MaybeEatNewLine();
+
             Expression expression = ParseTestList();
             EatEndOfInput();
             return expression;
@@ -3165,11 +3331,11 @@ namespace IronPython.Compiler {
         /// <summary>
         /// Maybe eats a new line token returning true if the token was
         /// eaten.
-        /// 
-        /// Python always tokenizes to have only 1  new line character in a 
-        /// row.  But we also craete NLToken's and ignore them except for 
-        /// error reporting purposes.  This gives us the same errors as 
-        /// CPython and also matches the behavior of the standard library 
+        ///
+        /// Python always tokenizes to have only 1  new line character in a
+        /// row.  But we also craete NLToken's and ignore them except for
+        /// error reporting purposes.  This gives us the same errors as
+        /// CPython and also matches the behavior of the standard library
         /// tokenize module.  This function eats any present NL tokens and throws
         /// them away.
         /// </summary>
@@ -3182,12 +3348,12 @@ namespace IronPython.Compiler {
         }
 
         /// <summary>
-        /// Eats a new line token throwing if the next token isn't a new line.  
-        /// 
-        /// Python always tokenizes to have only 1  new line character in a 
-        /// row.  But we also craete NLToken's and ignore them except for 
-        /// error reporting purposes.  This gives us the same errors as 
-        /// CPython and also matches the behavior of the standard library 
+        /// Eats a new line token throwing if the next token isn't a new line.
+        ///
+        /// Python always tokenizes to have only 1  new line character in a
+        /// row.  But we also craete NLToken's and ignore them except for
+        /// error reporting purposes.  This gives us the same errors as
+        /// CPython and also matches the behavior of the standard library
         /// tokenize module.  This function eats any present NL tokens and throws
         /// them away.
         /// </summary>
@@ -3213,7 +3379,7 @@ namespace IronPython.Compiler {
             if (_sourceReader.BaseReader is StreamReader sr && sr.BaseStream.CanSeek) {
                 // TODO: Convert exception index to proper SourceLocation
             }
-            // BUG: We have some weird stream and we can't accurately track the 
+            // BUG: We have some weird stream and we can't accurately track the
             // position where the exception came from.  There are too many levels
             // of buffering below us to re-wind and calculate the actual line number, so
             // we'll give the last line number the tokenizer was at.

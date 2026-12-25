@@ -11,6 +11,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -101,6 +102,7 @@ namespace IronPython.Modules {
             private const int DefaultProtocolType = (int)ProtocolType.Unspecified;
 
             internal Socket _socket;
+            private bool _closed;
             internal string? _hostName;
             private WeakRefTracker? _weakRefTracker;
             private int _referenceCount = 1; // TODO: this is no longer incremented by anything...
@@ -243,7 +245,7 @@ namespace IronPython.Modules {
                 var refs = System.Threading.Interlocked.Decrement(ref _referenceCount);
 
                 // Don't actually close the socket if other file objects are
-                // still referring to this socket.                
+                // still referring to this socket.
                 if (refs < 1) {
                     _close();
                 }
@@ -266,6 +268,7 @@ namespace IronPython.Modules {
                             PythonOps.Warn(_context, PythonExceptions.ResourceWarning, $"unclosed {PythonOps.Repr(_context, this)}");
                         } catch { }
                     }
+                    _closed = true;
                 }
             }
 
@@ -275,17 +278,17 @@ namespace IronPython.Modules {
                 + "\n"
                 + "Raises socket.error if the socket has been closed, the socket is listening, or\n"
                 + "another connection error occurred."
-                + "\n"
-                + "Difference from CPython: connect() does not support timeouts in blocking mode.\n"
-                + "If a timeout is set and the socket is in blocking mode, connect() will block\n"
-                + "indefinitely until a connection is made or an error occurs."
                 )]
             public void connect([NotNone] PythonTuple address) {
                 IPEndPoint remoteEP = TupleToEndPoint(_context, address, _socket.AddressFamily, out _hostName);
+                bool connected;
                 try {
-                    _socket.Connect(remoteEP);
+                    connected = TryConnect(remoteEP);
                 } catch (Exception e) {
                     throw MakeException(_context, e);
+                }
+                if (!connected) {
+                    throw PythonExceptions.CreateThrowable(timeout(_context), "timed out");
                 }
             }
 
@@ -296,33 +299,52 @@ namespace IronPython.Modules {
                 + "will still be raised.\n"
                 + "\n"
                 + "A return value of 0 indicates that the connect call was successful."
-                + "\n"
-                + "Difference from CPython: connect_ex() does not support timeouts in blocking\n"
-                + "mode. If a timeout is set and the socket is in blocking mode, connect_ex() will\n"
-                + "block indefinitely until a connection is made or an error occurs."
                 )]
             public int connect_ex([NotNone] PythonTuple address) {
                 IPEndPoint remoteEP = TupleToEndPoint(_context, address, _socket.AddressFamily, out _hostName);
                 try {
-                    _socket.Connect(remoteEP);
+                    if (!TryConnect(remoteEP)) {
+                        return PythonErrno.EWOULDBLOCK;
+                    }
                 } catch (SocketException ex) {
                     return !ClrModule.IsMono ? ex.NativeErrorCode : MapMonoSocketErrorToErrno(ex.SocketErrorCode);
                 }
                 return PythonErrno.ENOERROR;
             }
 
-            public long detach() {
+            /// <summary>
+            /// Returns false if the timeout elapsed. The attempt is then left pending, as in CPython.
+            /// </summary>
+            private bool TryConnect(IPEndPoint remoteEP) {
+                if (_timeout == 0) {
+                    _socket.Connect(remoteEP);
+                    return true;
+                }
+
+                IAsyncResult result = _socket.BeginConnect(remoteEP, null, null);
+                if (!result.AsyncWaitHandle.WaitOne(_timeout)) {
+                    return false;
+                }
+                _socket.EndConnect(result);
+                return true;
+            }
+
+            public object detach() {
                 var fd = fileno();
                 _socket = null!; // TODO: this is wrong, no null checks on _socket anywhere!
                 return fd;
             }
 
             [Documentation("fileno() -> file_handle\n\n"
-                + "Return the underlying system handle for this socket (a 64-bit integer)."
+                + "Return the underlying system handle for this socket."
                 )]
-            public long fileno() {
+            public object fileno() {
+                if (_closed) return -1;
                 try {
-                    return _socket.Handle.ToInt64();
+                    var handle = _socket.Handle.ToInt64();
+                    if (int.MinValue <= handle && handle <= int.MaxValue)
+                        return (int)handle;
+                    return (BigInteger)handle;
                 } catch (Exception e) {
                     throw MakeException(_context, e);
                 }
@@ -1067,6 +1089,7 @@ namespace IronPython.Modules {
             PythonList aliases;
             PythonList ips = new PythonList();
 
+            host = EncodeHostName(host);
             if (IPAddress.TryParse(host, out IPAddress? addr)) {
                 if (AddressFamily.InterNetwork == addr.AddressFamily) {
                     hostname = host;
@@ -1151,7 +1174,8 @@ namespace IronPython.Modules {
 
             string host = Converter.ConvertToString(socketAddr[0]);
             if (host == null) throw PythonOps.TypeError("argument 1 must be string");
-            int port = 0;
+
+            int port;
             try {
                 port = (int)socketAddr[1]!;
             } catch (InvalidCastException) {
@@ -1167,60 +1191,45 @@ namespace IronPython.Modules {
                 }
             }
 
-            string resultHost;
-            string resultPort;
-
             // Host
-            IList<IPAddress> addrs;
-            try {
-                addrs = HostToAddresses(context, host, AddressFamily.InterNetwork);
-            } catch (IndexOutOfRangeException) {
+            if (!IPAddress.TryParse(host, out IPAddress? addr)) {
                 throw MakeGaiException(context, EAI_NODATA);
             }
 
-            if (addrs.Count > 1) {
-                // ignore non-IPV4 addresses
-                List<IPAddress> newAddrs = new List<IPAddress>(addrs.Count);
-                foreach (IPAddress addr in addrs) {
-                    if (addr.AddressFamily == AddressFamily.InterNetwork) {
-                        newAddrs.Add(addr);
+            string resultHost;
+            if ((flags & NI_NUMERICHOST) != 0) {
+                resultHost = addr.ToString();
+            } else {
+                string hostName;
+                if (addr.Equals(IPAddress.Any) || addr.Equals(IPAddress.IPv6Any)) {
+                    hostName = Dns.GetHostName();
+                } else {
+                    try {
+                        hostName = Dns.GetHostEntry(addr).HostName;
+                    } catch (SocketException ex) {
+                        throw MakeGaiException(context, ex);
                     }
                 }
-                if (newAddrs.Count > 1) {
-                    throw PythonExceptions.CreateThrowable(error, "sockaddr resolved to multiple addresses");
+
+                if ((flags & NI_NOFQDN) != 0) {
+                    resultHost = RemoveLocalDomain(hostName);
+                } else {
+                    resultHost = hostName;
                 }
-                addrs = newAddrs;
-            }
-
-            if (addrs.Count < 1) {
-                throw MakeGaiException(context, EAI_NODATA);
-            }
-
-            IPHostEntry hostEntry;
-            try {
-                hostEntry = Dns.GetHostEntry(addrs[0]);
-            } catch (SocketException ex) {
-                throw MakeGaiException(context, ex);
-            }
-            if ((flags & (int)NI_NUMERICHOST) != 0) {
-                resultHost = addrs[0].ToString();
-            } else if ((flags & (int)NI_NOFQDN) != 0) {
-                resultHost = RemoveLocalDomain(hostEntry.HostName);
-            } else {
-                resultHost = hostEntry.HostName;
             }
 
             // Port
-            if ((flags & (int)NI_NUMERICSERV) == 0) {
+            string resultPort;
+            if ((flags & NI_NUMERICSERV) == 0) {
                 //call the servbyport to translate port if not just use the port.ToString as the result
                 try {
                     resultPort = getservbyport(context, port);
                 } catch {
                     resultPort = port.ToString();
                 }
-                flags = flags | (int)NI_NUMERICSERV;
-            } else
+            } else {
                 resultPort = port.ToString();
+            }
 
             return PythonTuple.MakeTuple(resultHost, resultPort);
         }
@@ -1731,7 +1740,7 @@ namespace IronPython.Modules {
         public const int RCVALL_SOCKETLEVELONLY = 2;
         public const int RCVALL_MAX = 3;
 
-        public const int has_ipv6 = (int)1;
+        public const bool has_ipv6 = true;
 
         #endregion
 
@@ -1982,10 +1991,33 @@ namespace IronPython.Modules {
             }
         }
 
+        private static readonly IdnMapping _idnMapping = new IdnMapping();
+
+        /// <summary>
+        /// Convert an internationalized host name to its ASCII-compatible (punycode) form.
+        /// </summary>
+        /// <remarks>
+        /// CPython encodes host names with the "idna" codec before resolving them. .NET does the
+        /// equivalent only on Windows; on POSIX the name reaches getaddrinfo as raw UTF-8, which
+        /// the resolver usually fails to find. ASCII host names are returned unchanged.
+        /// </remarks>
+        private static string EncodeHostName(string host) {
+            foreach (char c in host) {
+                if (c > 0x7f) {
+                    try {
+                        return _idnMapping.GetAscii(host);
+                    } catch (ArgumentException ex) {
+                        throw PythonOps.UnicodeError("encoding with 'idna' codec failed (UnicodeError: {0})", ex.Message);
+                    }
+                }
+            }
+            return host;
+        }
+
         /// <summary>
         /// Return the IP address associated with host, with optional address family checking.
         /// host may be either a name or an IP address (in string form).
-        /// 
+        ///
         /// If family is non-null, a gaierror will be thrown if the host's address family is
         /// not the same as the specified family. gaierror is also raised if the hostname cannot be
         /// converted to an IP address (e.g. through a name lookup failure).
@@ -1997,13 +2029,13 @@ namespace IronPython.Modules {
         /// <summary>
         /// Return the IP address associated with host, with optional address family checking.
         /// host may be either a name or an IP address (in string form).
-        /// 
+        ///
         /// If family is non-null, a gaierror will be thrown if the host's address family is
         /// not the same as the specified family. gaierror is also raised if the hostname cannot be
         /// converted to an IP address (e.g. through a name lookup failure).
         /// </summary>
         private static IPAddress[] HostToAddresses(CodeContext/*!*/ context, string host, AddressFamily family) {
-            host = ConvertSpecialAddresses(host);
+            host = EncodeHostName(ConvertSpecialAddresses(host));
             try {
                 bool numeric = true;
                 int dotCount = 0;
@@ -2032,7 +2064,7 @@ namespace IronPython.Modules {
                     if (addrs.Count > 0) return addrs.ToArray();
                 }
                 throw MakeGaiException(context, EAI_NODATA);
-            } catch  (SocketException ex) {
+            } catch (SocketException ex) {
                 throw MakeGaiException(context, ex);
             }
         }
@@ -2057,7 +2089,7 @@ namespace IronPython.Modules {
         /// <summary>
         /// Convert a (host, port) tuple [IPv4] (host, port, flowinfo, scopeid) tuple [IPv6]
         /// to its corresponding IPEndPoint.
-        /// 
+        ///
         /// Throws gaierror if host is not a valid address.
         /// Throws ArgumentTypeException if any of the following are true:
         ///  - address does not have exactly two elements
@@ -2126,7 +2158,7 @@ namespace IronPython.Modules {
                 case AddressFamily.InterNetwork:
                     return PythonTuple.MakeTuple(ip, port);
                 case AddressFamily.InterNetworkV6:
-                    long flowInfo = 0; // RFC 3493 p. 7 
+                    long flowInfo = 0; // RFC 3493 p. 7
                     long scopeId = endPoint.Address.ScopeId;
                     return PythonTuple.MakeTuple(ip, port, flowInfo, scopeId);
                 default:

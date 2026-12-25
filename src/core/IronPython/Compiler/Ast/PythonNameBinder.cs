@@ -2,8 +2,7 @@
 // The .NET Foundation licenses this file to you under the Apache 2.0 License.
 // See the LICENSE file in the project root for more information.
 
-using MSAst = System.Linq.Expressions;
-
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 
@@ -12,6 +11,8 @@ using Microsoft.Scripting.Runtime;
 using Microsoft.Scripting.Utils;
 
 using IronPython.Runtime;
+
+using MSAst = System.Linq.Expressions;
 
 /*
  * The name binding:
@@ -25,7 +26,7 @@ using IronPython.Runtime;
  * scope are collected but kept unresolved as yet.
  *
  * The second pass uses the collected stack of all scopes and has each scope resolve its references.
- * The references can be resolved locally within the scope or as free variables, 
+ * The references can be resolved locally within the scope or as free variables,
  * either as globals or as references to lexically enclosing scopes.
  *
  * The second pass happens in post-order (a scope is processed after processing all its nested scopes).
@@ -82,6 +83,7 @@ namespace IronPython.Compiler.Ast {
         private List<ScopeStatement> _scopes = new List<ScopeStatement>();
         private List<ILoopStatement> _loops = new List<ILoopStatement>();
         private List<int> _finallyCount = new List<int>();
+        private readonly Dictionary<ScopeStatement, HashSet<string>> _namedExpressionTargets = new();
 
         #region Recursive binders
 
@@ -211,7 +213,7 @@ namespace IronPython.Compiler.Ast {
 
         // ClassDefinition
         public override bool Walk(ClassDefinition node) {
-            node.PythonVariable = DefineName(node.Name);
+            node.PythonVariable = DefineName(node.BindingName);
 
             // Base references are in the outer context
             foreach (var b in node.Bases) b.Walk(this);
@@ -327,6 +329,76 @@ namespace IronPython.Compiler.Ast {
             base.PostWalk(node);
         }
 
+        // YieldExpression
+        public override bool Walk(YieldExpression node) {
+            node.Parent = _currentScope;
+            if (_currentScope is ComprehensionScope compScope) {
+                // yield inside a comprehension was deprecated in 3.7 and throws a SyntaxError in 3.8
+                // we never implemented these so throw a syntax error like you get with Python 3.8+
+                ReportSyntaxError($"'yield' inside {compScope.Comprehension.NodeName}", node);
+            } else if (_currentScope is FunctionDefinition) {
+                // TODO: SyntaxError on Python 3.8
+                // TODO: figure out how to determine if this is a genexpr
+                // ReportSyntaxError("'yield' inside generator expression", node);
+            } else {
+                ReportSyntaxError(Resources.MisplacedYield, node);
+            }
+            return base.Walk(node);
+        }
+
+        // YieldFromExpression
+        public override bool Walk(YieldFromExpression node) {
+            node.Parent = _currentScope;
+            if (_currentScope is ComprehensionScope compScope) {
+                // yield inside a comprehension was deprecated in 3.7 and throws a SyntaxError in 3.8
+                // we never implemented these so throw a syntax error like you get with Python 3.8+
+                ReportSyntaxError($"'yield' inside {compScope.Comprehension.NodeName}", node);
+            } else if (_currentScope is FunctionDefinition) {
+                // TODO: SyntaxError on Python 3.8
+                // TODO: figure out how to determine if this is a genexpr
+                // ReportSyntaxError("'yield' inside generator expression", node);
+            } else {
+                // TODO: 'yield from' on Python 3.12
+                ReportSyntaxError(Resources.MisplacedYield, node);
+            }
+            return base.Walk(node);
+        }
+
+        // NamedExpression
+        public override bool Walk(NamedExpression node) {
+            var name = node.Target.Name;
+
+            var currentScope = _currentScope;
+            var scope = currentScope;
+            while (IsComprehension(scope)) {
+                if (scope.TryGetVariable(name, out _)) {
+                    ReportSyntaxError($"assignment expression cannot rebind comprehension iteration variable '{name}'", node);
+                }
+                scope = scope.Parent;
+            }
+            node.Parent = scope;
+
+            if (scope != currentScope) {
+                if (scope is ClassDefinition) {
+                    ReportSyntaxError("assignment expression within a comprehension cannot be used in a class body", node);
+                }
+                if (!_namedExpressionTargets.TryGetValue(currentScope, out var targets)) {
+                    _namedExpressionTargets[currentScope] = targets = new HashSet<string>(StringComparer.Ordinal);
+                }
+                targets.Add(name);
+            }
+
+            _currentScope = scope;
+            try {
+                DefineName(name);
+            } finally {
+                _currentScope = currentScope;
+            }
+            node.Target.Walk(this);
+            node.Value.Walk(this);
+            return false;
+        }
+
         // This is generated by the scripts\generate_walker.py script.
         // That will scan all types that derive from the IronPython AST nodes that aren't interesting for scopes
         // and inject into here.
@@ -346,8 +418,13 @@ namespace IronPython.Compiler.Ast {
             node.Parent = _currentScope;
             return base.Walk(node);
         }
-        // AsyncStatement
-        public override bool Walk(AsyncStatement node) {
+        // AsyncWithStatement
+        public override bool Walk(AsyncWithStatement node) {
+            node.Parent = _currentScope;
+            return base.Walk(node);
+        }
+        // AwaitExpression
+        public override bool Walk(AwaitExpression node) {
             node.Parent = _currentScope;
             return base.Walk(node);
         }
@@ -506,16 +583,6 @@ namespace IronPython.Compiler.Ast {
             node.Parent = _currentScope;
             return base.Walk(node);
         }
-        // YieldExpression
-        public override bool Walk(YieldExpression node) {
-            node.Parent = _currentScope;
-            return base.Walk(node);
-        }
-        // YieldFromExpression
-        public override bool Walk(YieldFromExpression node) {
-            node.Parent = _currentScope;
-            return base.Walk(node);
-        }
 
         // *** END GENERATED CODE ***
 
@@ -527,11 +594,19 @@ namespace IronPython.Compiler.Ast {
             return base.Walk(node);
         }
 
+        public override bool Walk(AsyncForStatement node) {
+            node.Parent = _currentScope;
+            CheckAssignTarget(node.Left);
+            return base.Walk(node);
+        }
+
         // ForEachStatement
         public override bool Walk(ForStatement node) {
             node.Parent = _currentScope;
-            if (_currentScope is FunctionDefinition) {
-                _currentScope.ShouldInterpret = false;
+            CheckAssignTarget(node.Left);
+
+            if (IsComprehension(_currentScope)) {
+                CheckComprehensionTarget(node.Left, node);
             }
 
             // we only push the loop for the body of the loop
@@ -589,14 +664,12 @@ namespace IronPython.Compiler.Ast {
         public override bool Walk(BreakStatement node) {
             node.Parent = _currentScope;
             node.LoopStatement = _loops[_loops.Count - 1];
-            
             return base.Walk(node);
         }
 
         public override bool Walk(ContinueStatement node) {
             node.Parent = _currentScope;
             node.LoopStatement = _loops[_loops.Count - 1];
-            
             return base.Walk(node);
         }
 
@@ -614,10 +687,7 @@ namespace IronPython.Compiler.Ast {
             _currentScope.ContainsExceptionHandling = true;
 
             if (node.Variable != null) {
-                var assignError = node.Variable.CheckAssign();
-                if (assignError != null) {
-                    ReportSyntaxError(assignError, node);
-                }
+                CheckAssignTarget(node.Variable);
                 node.Variable.Walk(_define);
             }
             return true;
@@ -650,7 +720,7 @@ namespace IronPython.Compiler.Ast {
 
             // Name is defined in the enclosing context
             if (!node.IsLambda) {
-                node.PythonVariable = DefineName(node.Name);
+                node.PythonVariable = DefineName(node.BindingName);
             }
 
             // process the default arg values in the outer context
@@ -828,6 +898,7 @@ namespace IronPython.Compiler.Ast {
 
             foreach (TryStatementHandler tsh in node.Handlers) {
                 tsh.Target?.Walk(_define);
+                tsh.Target?.Walk(_delete); // the target is implicitly deleted at the end of the handler
                 tsh.Parent = _currentScope;
                 tsh.Walk(this);
             }
@@ -846,8 +917,45 @@ namespace IronPython.Compiler.Ast {
         // ListComprehensionFor
         public override bool Walk(ComprehensionFor node) {
             node.Parent = _currentScope;
+            CheckAssignTarget(node.Left);
+            CheckComprehensionTarget(node.Left, node);
             node.Left.Walk(_define);
             return true;
+        }
+
+        private void CheckAssignTarget(Expression target) {
+            if (target.CheckAssign() is { } assignError) {
+                ReportSyntaxError(assignError, target);
+            }
+        }
+
+        private static bool IsComprehension(ScopeStatement scope)
+            => scope is ComprehensionScope || scope is FunctionDefinition { IsGeneratorExpression: true };
+
+        private void CheckComprehensionTarget(Expression left, Node forNode) {
+            if (_namedExpressionTargets.TryGetValue(_currentScope, out var targets)) {
+                left.Walk(new ComprehensionTargetChecker(this, targets, forNode));
+            }
+        }
+
+        private sealed class ComprehensionTargetChecker : PythonWalker {
+            private readonly PythonNameBinder _binder;
+            private readonly HashSet<string> _targets;
+            private readonly Node _forNode;
+            private readonly HashSet<string> _reportedNames = new HashSet<string>(StringComparer.Ordinal);
+
+            public ComprehensionTargetChecker(PythonNameBinder binder, HashSet<string> targets, Node forNode) {
+                _binder = binder;
+                _targets = targets;
+                _forNode = forNode;
+            }
+
+            public override bool Walk(NameExpression node) {
+                if (_targets.Contains(node.Name) && _reportedNames.Add(node.Name)) {
+                    _binder.ReportSyntaxError($"comprehension inner loop cannot rebind assignment expression target '{node.Name}'", _forNode);
+                }
+                return false;
+            }
         }
 
         // CallExpression

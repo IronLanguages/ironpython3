@@ -20,6 +20,10 @@ namespace IronPython.Compiler.Ast {
         public virtual bool Walk(AndExpression node) { return true; }
         public virtual void PostWalk(AndExpression node) { }
 
+        // AwaitExpression
+        public virtual bool Walk(AwaitExpression node) { return true; }
+        public virtual void PostWalk(AwaitExpression node) { }
+
         // BinaryExpression
         public virtual bool Walk(BinaryExpression node) { return true; }
         public virtual void PostWalk(BinaryExpression node) { }
@@ -84,6 +88,10 @@ namespace IronPython.Compiler.Ast {
         public virtual bool Walk(NameExpression node) { return true; }
         public virtual void PostWalk(NameExpression node) { }
 
+        // NamedExpression
+        public virtual bool Walk(NamedExpression node) { return true; }
+        public virtual void PostWalk(NamedExpression node) { }
+
         // OrExpression
         public virtual bool Walk(OrExpression node) { return true; }
         public virtual void PostWalk(OrExpression node) { }
@@ -136,9 +144,13 @@ namespace IronPython.Compiler.Ast {
         public virtual bool Walk(AssignmentStatement node) { return true; }
         public virtual void PostWalk(AssignmentStatement node) { }
 
-        // AsyncStatement
-        public virtual bool Walk(AsyncStatement node) { return true; }
-        public virtual void PostWalk(AsyncStatement node) { }
+        // AsyncForStatement
+        public virtual bool Walk(AsyncForStatement node) { return true; }
+        public virtual void PostWalk(AsyncForStatement node) { }
+
+        // AsyncWithStatement
+        public virtual bool Walk(AsyncWithStatement node) { return true; }
+        public virtual void PostWalk(AsyncWithStatement node) { }
 
         // AugmentedAssignStatement
         public virtual bool Walk(AugmentedAssignStatement node) { return true; }
@@ -279,6 +291,10 @@ namespace IronPython.Compiler.Ast {
         public override bool Walk(AndExpression node) { return false; }
         public override void PostWalk(AndExpression node) { }
 
+        // AwaitExpression
+        public override bool Walk(AwaitExpression node) { return false; }
+        public override void PostWalk(AwaitExpression node) { }
+
         // BinaryExpression
         public override bool Walk(BinaryExpression node) { return false; }
         public override void PostWalk(BinaryExpression node) { }
@@ -343,6 +359,10 @@ namespace IronPython.Compiler.Ast {
         public override bool Walk(NameExpression node) { return false; }
         public override void PostWalk(NameExpression node) { }
 
+        // NamedExpression
+        public override bool Walk(NamedExpression node) { return false; }
+        public override void PostWalk(NamedExpression node) { }
+
         // OrExpression
         public override bool Walk(OrExpression node) { return false; }
         public override void PostWalk(OrExpression node) { }
@@ -395,9 +415,13 @@ namespace IronPython.Compiler.Ast {
         public override bool Walk(AssignmentStatement node) { return false; }
         public override void PostWalk(AssignmentStatement node) { }
 
-        // AsyncStatement
-        public override bool Walk(AsyncStatement node) { return false; }
-        public override void PostWalk(AsyncStatement node) { }
+        // AsyncForStatement
+        public override bool Walk(AsyncForStatement node) { return false; }
+        public override void PostWalk(AsyncForStatement node) { }
+
+        // AsyncWithStatement
+        public override bool Walk(AsyncWithStatement node) { return false; }
+        public override void PostWalk(AsyncWithStatement node) { }
 
         // AugmentedAssignStatement
         public override bool Walk(AugmentedAssignStatement node) { return false; }

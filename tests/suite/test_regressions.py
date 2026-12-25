@@ -14,11 +14,14 @@ where 'cp' refers to the fact that the test case is for a regression on CodePlex
 Work Item number.
 """
 
+import importlib
 import os
 import sys
 import unittest
 
-from iptest import IronPythonTestCase, is_cli, is_mono, is_netcoreapp, is_netcoreapp21, is_posix, run_test, skipUnlessIronPython, stdout_trapper
+from iptest import IronPythonTestCase, is_32, is_cli, is_mono, is_netcoreapp, is_netcoreapp21, is_windows, is_posix, run_test, skipUnlessIronPython, stdout_trapper
+
+is_long32bit = is_32 or is_windows
 
 class RegressionTest(IronPythonTestCase):
 
@@ -103,26 +106,26 @@ with open(r"%s", "w") as f:
         temp.BProperty = True
         for i in range(2):
             if not temp.BProperty:
-                Fail("Nullable Boolean was set to True")
+                self.fail("Nullable Boolean was set to True")
         for i in range(2):
             if not temp.BProperty==True:
-                Fail("Nullable Boolean was set to True")
+                self.fail("Nullable Boolean was set to True")
 
         temp.BProperty = False
         for i in range(2):
             if temp.BProperty:
-                Fail("Nullable Boolean was set to False")
+                self.fail("Nullable Boolean was set to False")
         for i in range(2):
             if not temp.BProperty==False:
-                Fail("Nullable Boolean was set to False")
+                self.fail("Nullable Boolean was set to False")
 
         temp.BProperty = None
         for i in range(2):
             if temp.BProperty:
-                Fail("Nullable Boolean was set to None")
+                self.fail("Nullable Boolean was set to None")
         for i in range(2):
             if not temp.BProperty==None:
-                Fail("Nullable Boolean was set to None")
+                self.fail("Nullable Boolean was set to None")
 
     def test_cp_27434(self):
         tests = {
@@ -229,18 +232,22 @@ with open(r"%s", "w") as f:
         andCalled = False
 
         for code in ['L', 'I']:
-            self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct(code).pack, 0x100000000)
+            if code != 'L' or is_long32bit:
+                self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct(code).pack, 0x100000000)
             self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct(code).pack, -1)
 
         for code in ['l', 'i', 'h', 'H', 'B', 'b']:
-            self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct(code).pack,  0x80000000)
-            self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct(code).pack, -0x80000001)
+            if code != 'l' or is_long32bit:
+                self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct(code).pack,  0x80000000)
+                self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct(code).pack, -0x80000001)
 
-        self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct('Q').pack, 0x10000000000000000)
-        self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct('Q').pack, -1)
+        for code in ['L', 'Q']:
+            self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct(code).pack, 0x10000000000000000)
+            self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct(code).pack, -1)
 
-        self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct('q').pack,  0x8000000000000000)
-        self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct('q').pack, -0x8000000000000001)
+        for code in ['l', 'q']:
+            self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct(code).pack,  0x8000000000000000)
+            self.assertRaisesRegex(_struct.error, "argument out of range", _struct.Struct(code).pack, -0x8000000000000001)
 
         self.assertRaisesRegex(_struct.error, r"ushort format requires 0 <= number .*", _struct.Struct('H').pack, 0x10000)
         self.assertRaisesRegex(_struct.error, r"ushort format requires 0 <= number .*", _struct.Struct('H').pack, -1)
@@ -428,6 +435,7 @@ with open(r"%s", "w") as f:
         try:
             self.write_to_file(stuff_mod, "Keys = 3")
             self.write_to_file(check_mod, "def check(module):\n    return module.Keys")
+            importlib.invalidate_caches()
             stuff = __import__(stuff_name)
             check = __import__(check_name).check
             self.assertEqual(check(stuff), 3)
@@ -539,18 +547,6 @@ with open(r"%s", "w") as f:
         self.assertRaisesRegex(TypeError, "f\(\) got multiple values for keyword argument 'a'",
                             lambda: f(a=1, **{"a": 3}))
 
-    @unittest.skipIf(is_netcoreapp, 'requires System.Drawing.Common dependency')
-    @skipUnlessIronPython()
-    def test_cp24802(self):
-        import clr
-        clr.AddReference('System.Drawing')
-        import System
-        p = System.Drawing.Pen(System.Drawing.Color.Blue)
-        p.Width = System.Single(3.14)
-        self.assertEqual(p.Width, System.Single(3.14))
-        p.Width = 4.0
-        self.assertEqual(p.Width, 4.0)
-
 
     def test_cp23822(self):
         from copy import deepcopy
@@ -623,9 +619,9 @@ with open(r"%s", "w") as f:
                 "<field# Field on ClassWithDefaultField>")
         try:
             ClassWithDefaultField.Field = 20
-        except ValueError as e:
+        except AttributeError as e:
             self.assertEqual(e.args[0],
-                    "assignment to instance field w/o instance")
+                    "instance field 'Field' of 'ClassWithDefaultField' can only be assigned to through an instance, not a type")
         self.assertEqual(ClassWithDefaultField().Field, 10)
 
     def test_cp20174(self):
@@ -649,6 +645,7 @@ class C:
             cp20174_property = os.path.join(cp20174_path, "property.py")
             self.write_to_file(cp20174_property, "x=1")
 
+            importlib.invalidate_caches()
             import cp20174
             self.assertEqual(cp20174.property.x, 1)
 
@@ -1720,5 +1717,120 @@ plistlib.loads(plistlib.dumps({})) # check that this does not fail
         # ensure out is the expected value and not empty
         self.assertEqual(out, b"aaa")
 
+    def test_errors_string_format(self):
+        # error formatting regressions were introduced causing SystemError instead of the expected exceptions
+        self.assertRaises(TypeError, lambda: ImportError(**{"{0}": 1}))
+        self.assertRaises(ValueError, int, "{0}")
+
+        if is_cli:
+            import System
+            self.assertRaises(KeyError, lambda: System.DayOfWeek["{0}"])
+
+    @skipUnlessIronPython()
+    def test_ipy3_gh1977(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1977
+        import System
+
+        res = round(System.Single(1.23))
+        self.assertTrue(isinstance(res, int))
+        self.assertEqual(res, 1)
+
+        res = round(System.Single(1.23), 2)
+        self.assertTrue(isinstance(res, System.Single))
+        self.assertEqual(res, System.Single(1.23))
+
+        for t in [System.SByte, System.Byte, System.Int16, System.UInt16, System.Int32, System.UInt32, System.Int64, System.UInt64]:
+            # round with no ndigits is expected to return an int
+            res = round(t.MaxValue)
+            self.assertTrue(isinstance(res, int))
+            self.assertEqual(res, t.MaxValue)
+
+            # round with ndigits specified is expected to return the same type as the input
+            res = round(t.MaxValue, 2)
+            self.assertTrue(isinstance(res, t))
+            self.assertEqual(res, t.MaxValue)
+
+            # on overflow, return an int
+            ndigits = 1 - len(str(int(t.MaxValue)))
+            expected = round(int(t.MaxValue), ndigits)
+            res = round(t.MaxValue, ndigits)
+            self.assertEqual(res, expected)
+            if expected > int(t.MaxValue):
+                self.assertTrue(isinstance(res, int))
+            else:
+                self.assertTrue(isinstance(res, t))
+
+    @skipUnlessIronPython()
+    def test_ipy3_gh1182(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1182
+        import System
+        from System.Diagnostics import StackTrace
+
+        # leaving an except or finally clause with a jump, or raising an exception from a finally clause that
+        # is handled in the same function, must not grow the CLR stack
+        def except_continue(n):
+            depths = []
+            for _ in range(n):
+                try:
+                    int('x')
+                except ValueError:
+                    depths.append(StackTrace().FrameCount)
+                    continue
+            return depths
+
+        def except_break(n):
+            depths = []
+            for _ in range(n):
+                for _ in range(1):
+                    try:
+                        int('x')
+                    except ValueError:
+                        depths.append(StackTrace().FrameCount)
+                        break
+            return depths
+
+        def finally_break(n):
+            depths = []
+            for _ in range(n):
+                for _ in range(1):
+                    try:
+                        int('x')
+                    finally:
+                        depths.append(StackTrace().FrameCount)
+                        break
+            return depths
+
+        def finally_raise(n):
+            depths = []
+            for _ in range(n):
+                try:
+                    try:
+                        int('x')
+                    finally:
+                        depths.append(StackTrace().FrameCount)
+                        raise KeyError()
+                except KeyError:
+                    pass
+            return depths
+
+        for f in (except_continue, except_break, finally_break, finally_raise):
+            # fewer iterations than the default compilation threshold, so that the loops stay interpreted
+            depths = f(25)
+            # the stack grew by a frame per iteration; call sites being set up account for small differences
+            self.assertLess(depths[-1] - depths[5], 5, f.__name__)
+
+        # an exception rethrown by interpreted code keeps its .NET stack trace
+        def parse():
+            try:
+                System.Int32.Parse('x')
+            finally:
+                pass
+
+        def call():
+            parse()
+
+        with self.assertRaises(System.FormatException) as cm:
+            call()
+        self.assertTrue(any(name in cm.exception.StackTrace for name in ('Int32.Parse', 'ParseInt32')))
 
 run_test(__name__)

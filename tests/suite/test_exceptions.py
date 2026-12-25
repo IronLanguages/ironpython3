@@ -724,7 +724,7 @@ finally:
         import System
         from IronPythonTest import ExceptionsTest
         path = clr.GetClrType(ExceptionsTest).Assembly.Location
-        mbro = System.AppDomain.CurrentDomain.CreateInstanceFromAndUnwrap(path, "IronPythonTest.EngineTest")
+        mbro = System.AppDomain.CurrentDomain.CreateInstanceFromAndUnwrap(path, "IronPythonTest.ScriptRunner")
         self.assertRaises(AssertionError, mbro.Run, 'raise AssertionError')
         import builtins
 
@@ -1078,5 +1078,112 @@ finally:
             raise error(0)
 
         self.assertRaises(error, f)
+
+    @skipUnlessIronPython()
+    def test_ipy3_gh1816(self):
+        import System
+
+        with self.assertRaises(System.InvalidOperationException):
+            raise System.InvalidOperationException
+
+        with self.assertRaises(SystemError):
+            raise System.InvalidOperationException
+
+        class MyException(System.Exception): pass
+
+        with self.assertRaises(MyException):
+            raise MyException
+
+        with self.assertRaises(TypeError): # constructor requires arguments
+            raise System.Reflection.ReflectionTypeLoadException
+
+        def gen():
+            try:
+                yield
+            except System.InvalidOperationException as e:
+                yield e.Message
+
+        g = gen()
+        next(g)
+        self.assertEqual(g.throw(System.InvalidOperationException, "abc"), "abc")
+
+    def test_context_cycle_broken(self):
+        a, b = KeyError(), ValueError()
+        try:
+            try:
+                raise a
+            except KeyError:
+                raise b
+        except ValueError:
+            try:
+                raise a
+            except KeyError as e:
+                self.assertIs(e.__context__, b)
+                self.assertIsNone(b.__context__)
+
+    @skipUnlessIronPython()
+    def test_deep_exception_unwinds_compiled_frames_on_small_stack(self):
+        import subprocess
+        code = """import sys
+from System.Threading import Thread, ThreadStart
+
+DEPTH = 300
+
+def f(n, raised):
+    if n == 0:
+        raise raised
+    return f(n - 1, raised)
+
+out = []
+def run():
+    raised = ValueError("boom")
+    try:
+        f(DEPTH, raised)
+    except ValueError as e:
+        frames = 0
+        tb = e.__traceback__
+        while tb is not None:
+            frames += 1
+            tb = tb.tb_next
+        out.append(e is raised and frames == DEPTH + 2)
+
+t = Thread(ThreadStart(run), 512 * 1024)
+t.Start()
+t.Join()
+print(out[0] if out else False)
+"""
+        out = subprocess.check_output([sys.executable, '-X', 'NoAdaptiveCompilation', '-c', code])
+        self.assertEqual(out.strip(), b'True')
+
+    @skipUnlessIronPython()
+    def test_exception_unwinds_light_throw_target(self):
+        import time
+
+        def f(n, raised):
+            try:
+                if n == 0:
+                    raise raised
+                return f(n - 1, raised)
+            except KeyError:
+                return -1
+
+        for _ in range(40):
+            with self.assertRaises(ValueError):
+                f(3, ValueError())
+        time.sleep(1)
+
+        raised = ValueError("boom")
+        try:
+            f(20, raised)
+        except ValueError as e:
+            self.assertIs(e, raised)
+            frames = 0
+            tb = e.__traceback__
+            while tb is not None:
+                frames += 1
+                tb = tb.tb_next
+            self.assertEqual(frames, 22)
+        else:
+            self.fail("ValueError not raised")
 
 run_test(__name__)

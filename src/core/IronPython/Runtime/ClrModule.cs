@@ -40,8 +40,8 @@ using IronPython.Runtime.Types;
 [assembly: PythonModule("clr", typeof(IronPython.Runtime.ClrModule))]
 namespace IronPython.Runtime {
     /// <summary>
-    /// this class contains objecs and static methods used for
-    /// .NET/CLS interop with Python.  
+    /// This class contains objects and static methods used for
+    /// .NET/CLS interop with Python.
     /// </summary>
     public static class ClrModule {
 
@@ -193,7 +193,7 @@ the assembly object.")]
             if (file.Length == 0) throw new ValueErrorException("assembly name must not be empty string");
             ContractUtils.RequiresNotNull(context, nameof(context));
 
-            if (file.IndexOf(Path.DirectorySeparatorChar) != -1) {
+            if (file.Contains(Path.DirectorySeparatorChar)) {
                 throw new ValueErrorException("filenames must not contain full paths, first add the path to sys.path");
             }
 
@@ -540,7 +540,7 @@ import Namespace.")]
             list.append(path);
 
             Assembly asm = pc.LoadAssemblyFromFile(file);
-            if (asm == null) throw PythonOps.IOError("file does not exist: {0}", file);
+            if (asm == null) throw PythonOps.OSError("file does not exist: {0}", file);
             AddReference(context, asm);
         }
 
@@ -678,9 +678,9 @@ import Namespace.")]
                 ValidateArgs(args);
 
                 if (_inst != null) {
-                    return PythonOps.CallWithContext(context, _func, ArrayUtils.Insert(_inst, args));
+                    return PythonCalls.Call(context, _func, ArrayUtils.Insert(_inst, args));
                 } else {
-                    return PythonOps.CallWithContext(context, _func, args);
+                    return PythonCalls.Call(context, _func, args);
                 }
             }
 
@@ -762,7 +762,7 @@ import Namespace.")]
             #region ICallableWithCodeContext Members
             [SpecialName]
             public object Call(CodeContext context, params object[] args) {
-                object ret = PythonOps.CallWithContext(
+                object ret = PythonCalls.Call(
                     context,
                     _func,
                     _inst != null ? ArrayUtils.Insert(_inst, args) : args);
@@ -885,7 +885,7 @@ import Namespace.")]
             List<SavableScriptCode> code = new List<SavableScriptCode>();
             foreach (string filename in filenames) {
                 if (!pc.DomainManager.Platform.FileExists(filename)) {
-                    throw PythonOps.IOError($"Couldn't find file for compilation: {filename}");
+                    throw PythonOps.OSError($"Couldn't find file for compilation: {filename}");
                 }
 
                 ScriptCode sc;
@@ -932,7 +932,7 @@ import Namespace.")]
             if (kwArgs != null && kwArgs.TryGetValue("mainModule", out object mainModule)) {
                 if (mainModule is string strModule) {
                     if (!pc.DomainManager.Platform.FileExists(strModule)) {
-                        throw PythonOps.IOError("Couldn't find main file for compilation: {0}", strModule);
+                        throw PythonOps.OSError("Couldn't find main file for compilation: {0}", strModule);
                     }
 
                     SourceUnit su = pc.CreateFileUnit(strModule, pc.DefaultEncoding, SourceCodeKind.File);
@@ -1130,7 +1130,7 @@ import Namespace.")]
         /// All times are expressed in the same unit of measure as DateTime.Ticks
         /// </summary>
         public static PythonTuple GetProfilerData(CodeContext/*!*/ context, bool includeUnused = false) {
-            return new PythonTuple(Profiler.GetProfiler(context.LanguageContext).GetProfile(includeUnused));
+            return new PythonTuple(DefaultContext.Default, Profiler.GetProfiler(context.LanguageContext).GetProfile(includeUnused));
         }
 
         /// <summary>
@@ -1179,9 +1179,7 @@ import Namespace.")]
                 // something more complex, let the binary formatter handle it                    
                 BinaryFormatter bf = new BinaryFormatter();
                 MemoryStream stream = new MemoryStream();
-#pragma warning disable SYSLIB0011 // BinaryFormatter serialization methods are obsolete in .NET 5.0
                 bf.Serialize(stream, self);
-#pragma warning restore SYSLIB0011
                 data = stream.ToArray().MakeString();
                 format = null;
             }
@@ -1225,9 +1223,7 @@ import Namespace.")]
 
             MemoryStream stream = new MemoryStream(data.MakeByteArray());
             BinaryFormatter bf = new BinaryFormatter();
-#pragma warning disable SYSLIB0011 // BinaryFormatter serialization methods are obsolete in .NET 5.0
             return bf.Deserialize(stream);
-#pragma warning restore SYSLIB0011
         }
 #endif
     }

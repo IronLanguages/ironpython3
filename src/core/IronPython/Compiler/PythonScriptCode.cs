@@ -59,13 +59,11 @@ namespace IronPython.Compiler {
         private object RunWorker(CodeContext ctx) {
             LookupCompilationDelegate target = GetTarget(true);
 
-            Exception e = PythonOps.SaveCurrentException();
-            PushFrame(ctx, _code);
+            object e = PythonOps.SaveCurrentExceptionState();
             try {
                 return target(ctx, _code);
             } finally {
-                PythonOps.RestoreCurrentException(e);
-                PopFrame();
+                PythonOps.RestoreCurrentExceptionState(e);
             }
         }
 
@@ -116,14 +114,14 @@ namespace IronPython.Compiler {
             if (ShouldInterpret(pc)) {
                 func = lambda.Compile(pc.Options.CompilationThreshold);
             } else {
-                func = lambda.ReduceToLambda().Compile(pc.EmitDebugSymbols(Ast.CompilerContext.SourceUnit));
+                func = lambda.ReduceToLambda().CompileWithDebugSymbols(pc.EmitDebugSymbols(Ast.CompilerContext.SourceUnit));
             }
 
             return func;
         }
 
         private bool ShouldInterpret(PythonContext pc) {
-            return pc.ShouldInterpret((PythonCompilerOptions)Ast.CompilerContext.Options, Ast.CompilerContext.SourceUnit);
+            return pc.ShouldInterpret(Ast);
         }
 
         private static PythonConstantExpression ExtractConstant(LightExpression<LookupCompilationDelegate> lambda) {
@@ -170,11 +168,12 @@ namespace IronPython.Compiler {
                     debugProperties // custom payload
                 );
 
-                var lambda = (Expression<LookupCompilationDelegate>)pc.DebugContext.TransformLambda((MSAst.LambdaExpression)Ast.GetLambda().Reduce(), debugInfo);
+                // the trace listener pushes the frame of traced code, so the code's own frame is removed
+                var lambda = (Expression<LookupCompilationDelegate>)pc.DebugContext.TransformLambda((MSAst.LambdaExpression)Node.RemoveFrame(Ast.GetLambda().Reduce()), debugInfo);
 
                 LookupCompilationDelegate func = ShouldInterpret(pc)
                     ? lambda.LightCompile(pc.Options.CompilationThreshold)
-                    : lambda.Compile(pc.EmitDebugSymbols(Ast.CompilerContext.SourceUnit));
+                    : lambda.CompileWithDebugSymbols(pc.EmitDebugSymbols(Ast.CompilerContext.SourceUnit));
 
                 _tracingTarget = func;
                 debugProperties.Code = EnsureFunctionCode(_tracingTarget, true, true);

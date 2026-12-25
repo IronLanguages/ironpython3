@@ -3,6 +3,7 @@
 # See the LICENSE file in the project root for more information.
 
 import re
+import sys
 import unittest
 
 from iptest import IronPythonTestCase, is_cli, run_test
@@ -33,8 +34,16 @@ class ReTest(IronPythonTestCase):
         '''
         #compile
         self.assertTrue(hasattr(re.compile("(abc){1}"), "pattern"))
-        self.assertTrue(hasattr(re.compile("(abc){1}", re.L), "pattern"))
-        self.assertTrue(hasattr(re.compile("(abc){1}", flags=re.L), "pattern"))
+        if sys.version_info >= (3, 6):
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.compile("(abc){1}", re.L)
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.compile("(abc){1}", flags=re.L)
+        else:
+            self.assertTrue(hasattr(re.compile("(abc){1}", re.L), "pattern"))
+            self.assertTrue(hasattr(re.compile("(abc){1}", flags=re.L), "pattern"))
+        self.assertTrue(hasattr(re.compile(b"(abc){1}", re.L), "pattern"))
+        self.assertTrue(hasattr(re.compile(b"(abc){1}", flags=re.L), "pattern"))
 
         #I IGNORECASE L LOCAL MMULTILINE S DOTALL U UNICODE X VERBOSE
         flags = ["I", "IGNORECASE",
@@ -50,15 +59,31 @@ class ReTest(IronPythonTestCase):
         #search
         self.assertEqual(re.search("(abc){1}", ""), None)
         self.assertEqual(re.search("(abc){1}", "abcxyz").span(), (0,3))
-        self.assertEqual(re.search("(abc){1}", "abcxyz", re.L).span(), (0,3))
-        self.assertEqual(re.search("(abc){1}", "abcxyz", flags=re.L).span(), (0,3))
+        if sys.version_info >= (3, 6):
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.search("(abc){1}", "abcxyz", re.L)
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.search("(abc){1}", "abcxyz", flags=re.L)
+        else:
+            self.assertEqual(re.search("(abc){1}", "abcxyz", re.L).span(), (0,3))
+            self.assertEqual(re.search("(abc){1}", "abcxyz", flags=re.L).span(), (0,3))
+        self.assertEqual(re.search(b"(abc){1}", b"abcxyz", re.L).span(), (0,3))
+        self.assertEqual(re.search(b"(abc){1}", b"abcxyz", flags=re.L).span(), (0,3))
         self.assertEqual(re.search("(abc){1}", "xyzabc").span(), (3,6))
 
         #match
         self.assertEqual(re.match("(abc){1}", ""), None)
         self.assertEqual(re.match("(abc){1}", "abcxyz").span(), (0,3))
-        self.assertEqual(re.match("(abc){1}", "abcxyz", re.L).span(), (0,3))
-        self.assertEqual(re.match("(abc){1}", "abcxyz", flags=re.L).span(), (0,3))
+        if sys.version_info >= (3, 6):
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.match("(abc){1}", "abcxyz", re.L)
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.match("(abc){1}", "abcxyz", flags=re.L)
+        else:
+            self.assertEqual(re.match("(abc){1}", "abcxyz", re.L).span(), (0,3))
+            self.assertEqual(re.match("(abc){1}", "abcxyz", flags=re.L).span(), (0,3))
+        self.assertEqual(re.match(b"(abc){1}", b"abcxyz", re.L).span(), (0,3))
+        self.assertEqual(re.match(b"(abc){1}", b"abcxyz", flags=re.L).span(), (0,3))
 
         #split
         self.assertEqual(re.split("(abc){1}", ""), [''])
@@ -76,15 +101,31 @@ class ReTest(IronPythonTestCase):
         #findall
         self.assertEqual(re.findall("(abc){1}", ""), [])
         self.assertEqual(re.findall("(abc){1}", "abcxyz"), ['abc'])
-        self.assertEqual(re.findall("(abc){1}", "abcxyz", re.L), ['abc'])
-        self.assertEqual(re.findall("(abc){1}", "abcxyz", flags=re.L), ['abc'])
+        if sys.version_info >= (3, 6):
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.findall("(abc){1}", "abcxyz", re.L)
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.findall("(abc){1}", "abcxyz", flags=re.L)
+        else:
+            self.assertEqual(re.findall("(abc){1}", "abcxyz", re.L), ['abc'])
+            self.assertEqual(re.findall("(abc){1}", "abcxyz", flags=re.L), ['abc'])
+        self.assertEqual(re.findall(b"(abc){1}", b"abcxyz", re.L), [b'abc'])
+        self.assertEqual(re.findall(b"(abc){1}", b"abcxyz", flags=re.L), [b'abc'])
         self.assertEqual(re.findall("(abc){1}", "xyzabcabc"), ['abc', 'abc'])
 
         #finditer
         self.assertEqual([x.group() for x in re.finditer("(abc){1}", "")], [])
         self.assertEqual([x.group() for x in re.finditer("(abc){1}", "abcxyz")], ['abc'])
-        self.assertEqual([x.group() for x in re.finditer("(abc){1}", "abcxyz", re.L)], ['abc'])
-        self.assertEqual([x.group() for x in re.finditer("(abc){1}", "abcxyz", flags=re.L)], ['abc'])
+        if sys.version_info >= (3, 6):
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.finditer("(abc){1}", "abcxyz", re.L)
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.finditer("(abc){1}", "abcxyz", flags=re.L)
+        else:
+            self.assertEqual([x.group() for x in re.finditer("(abc){1}", "abcxyz", re.L)], ['abc'])
+            self.assertEqual([x.group() for x in re.finditer("(abc){1}", "abcxyz", flags=re.L)], ['abc'])
+        self.assertEqual([x.group() for x in re.finditer(b"(abc){1}", b"abcxyz", re.L)], [b'abc'])
+        self.assertEqual([x.group() for x in re.finditer(b"(abc){1}", b"abcxyz", flags=re.L)], [b'abc'])
         self.assertEqual([x.group() for x in re.finditer("(abc){1}", "xyzabcabc")], ['abc', 'abc'])
         rex = re.compile("foo")
         for m in rex.finditer("this is a foo and a foo bar"):
@@ -188,7 +229,12 @@ class ReTest(IronPythonTestCase):
 
         #flags
         self.assertEqual(pattern.flags, re.U)
-        self.assertEqual(re.compile("(abc){1}", re.L).flags, re.L | re.U)
+        if sys.version_info >= (3, 6):
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.compile("(abc){1}", re.L)
+        else:
+            self.assertEqual(re.compile("(abc){1}", re.L).flags, re.L | re.U)
+        self.assertEqual(re.compile(b"(abc){1}", re.L).flags, re.L)
 
         #groupindex
         self.assertEqual(pattern.groupindex, {})
@@ -514,18 +560,28 @@ class ReTest(IronPythonTestCase):
 
     def test_finditer(self):
         # finditer
-        matches = re.finditer("baz","barbazbarbazbar")
+        matches = re.finditer("baz", "barbazbarbazbar")
         num = 0
         for m in matches:
             num = num + 1
             self.assertEqual("baz", m.group(0))
         self.assertTrue(num == 2)
 
-        matches = re.finditer("baz","barbazbarbazbar", re.L)
+        if sys.version_info >= (3, 6):
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.finditer("baz", "barbazbarbazbar", re.L)
+        else:
+            matches = re.finditer("baz", "barbazbarbazbar", re.L)
+            num = 0
+            for m in matches:
+                num = num + 1
+                self.assertEqual("baz", m.group(0))
+            self.assertTrue(num == 2)
+        matches = re.finditer(b"baz", b"barbazbarbazbar", re.L)
         num = 0
         for m in matches:
             num = num + 1
-            self.assertEqual("baz", m.group(0))
+            self.assertEqual(b"baz", m.group(0))
         self.assertTrue(num == 2)
 
         matches = re.compile("baz").finditer("barbazbarbazbar", 0)
@@ -623,8 +679,16 @@ class ReTest(IronPythonTestCase):
 
     def test_locale_flags(self):
         self.assertEqual(re.compile(r"^\#[ \t]*(\w[\d\w]*)[ \t](.*)").flags, re.U)
-        self.assertEqual(re.compile(r"^\#[ \t]*(\w[\d\w]*)[ \t](.*)", re.L).flags, re.L | re.U)
-        self.assertEqual(re.compile(r"(?L)^\#[ \t]*(\w[\d\w]*)[ \t](.*)").flags, re.L | re.U)
+        if sys.version_info >= (3, 6):
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.compile(r"^\#[ \t]*(\w[\d\w]*)[ \t](.*)", re.L)
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                re.compile(r"(?L)^\#[ \t]*(\w[\d\w]*)[ \t](.*)")
+        else:
+            self.assertEqual(re.compile(r"^\#[ \t]*(\w[\d\w]*)[ \t](.*)", re.L).flags, re.L | re.U)
+            self.assertEqual(re.compile(r"(?L)^\#[ \t]*(\w[\d\w]*)[ \t](.*)").flags, re.L | re.U)
+        self.assertEqual(re.compile(rb"", re.L).flags, re.L)
+        self.assertEqual(re.compile(rb"(?L)").flags, re.L)
 
     def test_end(self):
         ex = re.compile(r'\s+')
@@ -754,6 +818,80 @@ class ReTest(IronPythonTestCase):
         self.assertEqual(re.search('ab{2,}a', 'abbba').span(), (0,5))
         self.assertEqual(re.search('ab{2,}a', 'aba'), None)
 
+    def test_range_starting_with_escaped_hyphen(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1978
+        # \- as the start of a range, i.e. the range from '-' to the next character
+        self.assertTrue(re.match(r'[\--/]', '-'))
+        self.assertTrue(re.match(r'[\--/]', '.'))
+        self.assertTrue(re.match(r'[\--/]', '/'))
+        self.assertIsNone(re.match(r'[\--/]', ','))
+        self.assertIsNone(re.match(r'[\--/]', '0'))
+        self.assertEqual(re.match(r'[\--/]+', './-x').group(), './-')
+
+        # same as the unescaped start
+        self.assertEqual(re.findall(r'[\--/]', ',-./0'), re.findall(r'[--/]', ',-./0'))
+
+        # negated, other members, several ranges, end of the range escaped
+        self.assertIsNone(re.match(r'[^\--/]', '.'))
+        self.assertTrue(re.match(r'[^\--/]', 'a'))
+        self.assertTrue(re.match(r'[a\--/]', '.'))
+        self.assertTrue(re.match(r'[a\--/]', 'a'))
+        self.assertEqual(re.findall(r'[\--/x\--0]', ',./0x1'), ['.', '/', '0', 'x'])
+        self.assertTrue(re.match(r'[\--\/]', '.'))
+        self.assertTrue(re.match(r'[\--\x2f]', '.'))
+
+        # the range from '-' to '-' and the hyphen at the end
+        self.assertTrue(re.match(r'[\---]', '-'))
+        self.assertIsNone(re.match(r'[\---]', '.'))
+        self.assertTrue(re.match(r'[\--\-]', '-'))
+        self.assertTrue(re.match(r'[\--]', '-'))
+        self.assertIsNone(re.match(r'[\--]', '.'))
+
+        # leading ] and [ are literals, \\ is a backslash
+        self.assertTrue(re.match(r'[]\--/]', '.'))
+        self.assertTrue(re.match(r'[[\--/]', '.'))
+        self.assertTrue(re.match(r'[\\\--/]', '.'))
+        self.assertTrue(re.match(r'[\\\--/]', '\\'))
+
+        # \- ends the previous range, so the '-' after it is a literal, not the start of a new range
+        for pattern in (r'[+-\--/]', r'[ -\--9]', r'[!-\--/]'):
+            self.assertIsNone(re.match(pattern, '.'), pattern)
+            self.assertTrue(re.match(pattern, '-'), pattern)
+
+        # range from \- to a hyphen written as a numeric escape
+        self.assertTrue(re.match(r'[\--\x2d]', '-'))
+        self.assertTrue(re.match(r'[\--\055]', '-'))
+
+        # escaped hyphen before [ and outside of a character class
+        self.assertEqual(re.findall(r'[a\-[b]]', 'a-[b]'), ['b]'])
+        self.assertTrue(re.match(r'a\-b\\-', 'a-b\\-'))
+
+        # other modes
+        self.assertTrue(re.match(r'[\--/]', '.', re.ASCII))
+        self.assertTrue(re.match(br'[\--/]', b'.'))
+
+        # in context
+        self.assertEqual(re.match(r'(a)(?P<x>[\--/]+)(b)[\--/]', 'a.-/b.').groups(), ('a', '.-/', 'b'))
+        self.assertEqual(re.match(r'(?x) [\--/] # comment', '.').group(), '.')
+        self.assertEqual(re.match(r'(?i)[\--/]{2}', './').group(), './')
+        self.assertEqual(re.findall(r'x[\--/]y|[\--/]z', 'x.y-z'), ['x.y', '-z'])
+
+    def test_bracket_in_character_class(self):
+        # '[' is a literal inside a character class, also after '-' (.NET reads '-[' as a class subtraction)
+        self.assertEqual(re.findall(r'[+-[]', '*+Z[]'), ['+', 'Z', '['])
+        self.assertEqual(re.findall(r'[-[]', 'a-[b'), ['-', '['])
+        self.assertEqual(re.findall(r'[a-z-[]', '-[A'), ['-', '['])
+        self.assertEqual(re.findall(r'[^+-[]', '*+Z[]'), ['*', ']'])
+        self.assertEqual(re.findall(r'[a\-[b]]', 'a-[b]'), ['b]'])
+        self.assertEqual(re.findall(r'[]+-[]', ']+Z[ '), [']', '+', 'Z', '['])
+        self.assertEqual(re.findall(r'[[a]', '[a]'), ['[', 'a'])
+        self.assertEqual(re.findall(r'\[a-[b]', '[a-[b'), []) # an escaped [ does not start a class
+        self.assertEqual(re.findall(r'(?#[)[+-[]', 'Z)'), ['Z']) # nor does one in a comment
+        self.assertEqual(re.findall(r'(?x) [-[] # [', 'a-[ '), ['-', '['])
+        self.assertTrue(re.match(r'[+-[]', 'Z', re.ASCII))
+        self.assertTrue(re.match(br'[+-[]', b'Z'))
+        self.assertRaises(re.error, re.compile, r'[x-[]') # reversed range
+
     def test_mixed_named_and_unnamed_groups(self):
         example1=r"(?P<one>Blah)"
         example2=r"(?P<one>(Blah))"
@@ -792,7 +930,12 @@ class ReTest(IronPythonTestCase):
     def test_cp35135(self):
         self.assertEqual(re.match(r"(?iu)aA", "aa").string, "aa")
         self.assertEqual(re.match(r"(?iu)Aa", "aa").string, "aa")
-        self.assertEqual(re.match(r"(?iLmsux)Aa", "aa").string, "aa")
+        if sys.version_info >= (3, 6):
+            with self.assertRaises(ValueError): # cannot use LOCALE flag with a str pattern
+                self.assertEqual(re.match(r"(?iLmsux)Aa", "aa").string, "aa")
+        else:
+            self.assertEqual(re.match(r"(?iLmsux)Aa", "aa").string, "aa")
+        self.assertEqual(re.match(r"(?imsux)Aa", "aa").string, "aa")
 
     def test_issue506(self):
         self.assertEqual(re.compile("^a", re.M).search("ba", 1), None)

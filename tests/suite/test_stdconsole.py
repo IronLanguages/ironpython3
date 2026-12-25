@@ -68,8 +68,8 @@ class StdConsoleTest(IronPythonTestCase):
     #       "lastline"  : valuestring is compared against the last line of the output
     #       "regexp"    : valuestring is a regular expression compared against the entire output
     def TestCommandLine(self, args, expected_output, expected_exitcode = 0):
-        if not is_cli:
-            # https://github.com/IronLanguages/ironpython3/issues/648
+        if os.name == 'nt':
+            # must self-quote arguments with spawnv on Windows
             try:
                 idx = args.index("-c")
                 if idx + 1 < len(args):
@@ -267,7 +267,7 @@ class StdConsoleTest(IronPythonTestCase):
             with open(tmpscript2, "w") as f:
                 f.write("print(2+2)\n")
 
-            self.TestCommandLine(('-E', tmpscript2), "4\n")
+            self.TestCommandLine(('-E', '-S', tmpscript2), "4\n")
 
             tmpscript3 = os.path.join(self.tmpdir, "startupdie.py")
             with open(tmpscript3, "w") as f:

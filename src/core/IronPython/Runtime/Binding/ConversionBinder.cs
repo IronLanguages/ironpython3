@@ -331,7 +331,9 @@ namespace IronPython.Runtime.Binding {
             }
 
             PerfTrack.NoteEvent(PerfTrack.Categories.Binding, "Convert " + Type.FullName + " " + CompilerHelpers.GetType(args[0]) + " " + typeof(T));
-            return base.BindDelegate(site, args);
+            var rule = this.LightBind<T>(args, Context.Options.CompilationThreshold);
+            CacheTarget(rule);
+            return rule;
         }
 
         public string StringConversion(CallSite site, object value) {
@@ -734,7 +736,7 @@ namespace IronPython.Runtime.Binding {
             return new DynamicMetaObject(
                 AstUtils.Convert(
                     Ast.New(
-                        typeof(MemoryBufferProtocolWrapper).GetConstructor(new Type[] { fromType }),
+                        typeof(MemoryBufferProtocolWrapper<byte>).GetConstructor([fromType]),
                         AstUtils.Convert(self.Expression, fromType)
                     ),
                     typeof(IBufferProtocol)

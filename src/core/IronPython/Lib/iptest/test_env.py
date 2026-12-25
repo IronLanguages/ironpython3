@@ -4,6 +4,7 @@
 
 import os
 import sys
+import platform
 
 #------------------------------------------------------------------------------
 
@@ -15,6 +16,7 @@ is_windows    =  sys.platform == 'win32'
 is_linux      =  sys.platform == 'linux'
 is_osx        =  sys.platform == 'darwin'
 is_posix      =  is_linux or is_osx
+is_arm64      =  platform.machine().lower() in ['aarch64', 'arm64']
 
 is_netcoreapp =  False
 is_netcoreapp21 = False
@@ -23,6 +25,14 @@ is_net60 = False
 is_net70 = False
 is_net80 = False
 is_net90 = False
+is_net100 = False
+is_net110 = False
+is_net60_or_greater = False
+is_net70_or_greater = False
+is_net80_or_greater = False
+is_net90_or_greater = False
+is_net100_or_greater = False
+is_net110_or_greater = False
 is_mono = False
 is_netstandard = False
 if is_ironpython:
@@ -34,6 +44,17 @@ if is_ironpython:
     is_net70 = clr.FrameworkDescription.startswith(".NET 7.0")
     is_net80 = clr.FrameworkDescription.startswith(".NET 8.0")
     is_net90 = clr.FrameworkDescription.startswith(".NET 9.0")
+    is_net100 = clr.FrameworkDescription.startswith(".NET 10.0")
+    is_net110 = clr.FrameworkDescription.startswith(".NET 11.0")
+    if is_netcoreapp:
+        import System
+        _major = System.Environment.Version.Major
+        is_net60_or_greater = _major >= 6
+        is_net70_or_greater = _major >= 7
+        is_net80_or_greater = _major >= 8
+        is_net90_or_greater = _major >= 9
+        is_net100_or_greater = _major >= 10
+        is_net110_or_greater = _major >= 11
     is_mono = clr.IsMono
     is_netstandard = clr.TargetFramework.startswith(".NETStandard")
 
@@ -55,13 +76,17 @@ is_net40 = False
 is_net45 = False
 is_net45Or46 = False
 is_net46 = False
+net_version = ()
 if is_cli:
     if is_netcoreapp: clr.AddReference("System.Runtime.Extensions")
     version = System.Environment.Version
+    net_version = (version.Major, version.Minor)
     is_net40 = version.Major == 4
     is_net45 = is_net40 and version.Minor == 0 and version.Build == 30319 and version.Revision < 42000
     is_net45Or46 = is_net40 and version.Minor == 0 and version.Build == 30319
     is_net46 = is_net40 and version.Minor == 0 and version.Build == 30319 and version.Revision == 42000
+    if is_net45: net_version = (4, 5)
+    if is_net46: net_version = (4, 6)
 
 #--Newlines
 if is_ironpython:
@@ -78,6 +103,18 @@ if is_cli:
 is_peverify_run = False
 if is_cli:
     is_peverify_run = is_debug and "-X:SaveAssemblies" in System.Environment.CommandLine
+
+#--File system of the current working directory
+def is_exfat():
+    """Returns True if the current working directory is on an exFAT drive (e.g. no support for hard links)."""
+    if not is_cli:
+        return False
+    try:
+        clr.AddReference("System.IO.FileSystem.DriveInfo")
+        drive = os.path.splitdrive(os.getcwd())[0]
+        return System.IO.DriveInfo(drive).DriveFormat.lower() == "exfat"
+    except:
+        return False
 
 #--We only run certain time consuming test cases in the stress lab
 is_stress = False

@@ -40,13 +40,8 @@ namespace IronPython.Compiler {
 
         public override object Run() {
             CodeContext ctx = CreateContext();
-            try {
-                var funcCode = EnsureFunctionCode(_target, false, true);
-                PushFrame(ctx, funcCode);
-                return _target(ctx, funcCode);
-            } finally {
-                PopFrame();
-            }
+            var funcCode = EnsureFunctionCode(_target, false, true);
+            return _target(ctx, funcCode);
         }
 
         public override object Run(Scope scope) {

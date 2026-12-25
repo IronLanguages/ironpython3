@@ -2,6 +2,8 @@
 // The .NET Foundation licenses this file to you under the Apache 2.0 License.
 // See the LICENSE file in the project root for more information.
 
+#nullable enable
+
 using System;
 
 namespace IronPython.Runtime {
@@ -20,6 +22,10 @@ namespace IronPython.Runtime {
         /// Set if the function is a generator.
         /// </summary>
         Generator = 0x20,
+        /// <summary>
+        /// Set if the function is a coroutine (async def).
+        /// </summary>
+        Coroutine = 0x80,
         /// <summary>
         /// IronPython specific: Set if the function includes nested exception handling and therefore can alter
         /// sys.exc_info().

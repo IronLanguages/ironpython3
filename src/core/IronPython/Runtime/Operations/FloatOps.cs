@@ -2,10 +2,13 @@
 // The .NET Foundation licenses this file to you under the Apache 2.0 License.
 // See the LICENSE file in the project root for more information.
 
+#nullable enable
+
 using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -20,7 +23,7 @@ using SpecialNameAttribute = System.Runtime.CompilerServices.SpecialNameAttribut
 namespace IronPython.Runtime.Operations {
 
     public static partial class DoubleOps {
-        private static Regex _fromHexRegex;
+        private static Regex? _fromHexRegex;
 
         [StaticExtensionMethod]
         public static object __new__(CodeContext/*!*/ context, PythonType cls) {
@@ -66,7 +69,7 @@ namespace IronPython.Runtime.Operations {
             }
         }
 
-        internal static bool TryToFloat(CodeContext context, object/*?*/ value, out double result) {
+        internal static bool TryToFloat(CodeContext context, object? value, out double result) {
             if (value is double d) {
                 result = d;
             } else if (value is int i) {
@@ -79,7 +82,7 @@ namespace IronPython.Runtime.Operations {
                 result = ed.Value;
             } else if (value is Extensible<BigInteger> ebi) {
                 result = BigIntegerOps.ToDouble(ebi.Value);
-            } else if (PythonOps.TryToIndex(value, out object ireal)) { // Python 3.8: fall back on __index__
+            } else if (PythonOps.TryToIndex(value, out object? ireal)) { // Python 3.8: fall back on __index__
                 result = ireal switch {
                     int ii => ii,
                     BigInteger bii => BigIntegerOps.ToDouble(bii),
@@ -90,7 +93,7 @@ namespace IronPython.Runtime.Operations {
             }
             return true;
 
-            static bool TryInvokeFloat(CodeContext context, object/*?*/ o, out double result) {
+            static bool TryInvokeFloat(CodeContext context, object? o, out double result) {
                 if (PythonTypeOps.TryInvokeUnaryOperator(context, o, "__float__", out object retobj)) {
                     switch (retobj) {
                         case double d:
@@ -207,7 +210,7 @@ namespace IronPython.Runtime.Operations {
                             return zeroRes;
                         }
 
-                        return PythonCalls.Call(cls, zeroRes);
+                        return PythonCalls.Call(cls, zeroRes)!;
                     }
                     // integer value is too big, no way we're fitting this in.
                     throw HexStringOverflow();
@@ -253,7 +256,7 @@ namespace IronPython.Runtime.Operations {
             }
 
             // we have 52 bits to store the exponent.  In a normalized number the mantissa has an
-            // implied 1 bit, in denormalized mode it doesn't. 
+            // implied 1 bit, in denormalized mode it doesn't.
             int lostBits = highBit - 53;
             bool rounded = false;
             if (lostBits > 0) {
@@ -312,7 +315,7 @@ namespace IronPython.Runtime.Operations {
                 return res;
             }
 
-            return PythonCalls.Call(cls, res);
+            return PythonCalls.Call(cls, res)!;
         }
 
         private static double? TryParseSpecialFloat(string self) {
@@ -435,8 +438,6 @@ namespace IronPython.Runtime.Operations {
                         return x;
                     }
                     return 0.0;
-                } else if (y == 0.0) {
-                    return 1.0;
                 } else if (double.IsNegativeInfinity(y)) {
                     return double.PositiveInfinity;
                 }
@@ -463,7 +464,7 @@ namespace IronPython.Runtime.Operations {
                     return y > 0 ? double.PositiveInfinity : 0.0;
                 }
             } else if (x < 0 && (Math.Floor(y) != y)) {
-                // the return value is complex when x is negative and y is fractional. 
+                // the return value is complex when x is negative and y is fractional.
                 return ComplexOps.Power(x, y);
             }
 
@@ -516,42 +517,39 @@ namespace IronPython.Runtime.Operations {
             if (double.IsNaN(d)) return 0;
             if (d == 0) return 0;
 
-            // it's an integer!
-            if (d == Math.Truncate(d)) {
-                // Use this constant since long.MaxValue doesn't cast precisely to a double
-                const double maxValue = (ulong)long.MaxValue + 1;
-                if (long.MinValue <= d && d < maxValue) {
-                    return Int64Ops.__hash__((long)d);
-                }
-                return BigIntegerOps.__hash__((BigInteger)d);
-            }
+            // Python defines hash(d) as s * (m * 2**e mod P) with P = 2**31 - 1 for 32-bit hashes.
+            // Since 2**31 == 1 (mod P), we have:
+            //   2**e == 2**(e % 31) (mod P)        -> multiplying by 2**e is a shift by e % 31 (made non-negative)
+            //   x == (x & P) + (x >> 31) (mod P)   -> reducing mod P needs no division
+            const ulong P = int.MaxValue;
 
-            DecomposeDouble(d, out int sign, out int exponent, out long mantissa);
+            DecomposeDouble(d, out int s, out long m, out int e);
 
-            // make sure the mantissa is not even
-            while ((mantissa & 1) == 0) {
-                mantissa >>= 1;
-                exponent++;
-            }
-            Debug.Assert(exponent <= 0);
+            int shift = e % 31;
+            if (shift < 0) shift += 31;
 
-            var exp = exponent % 31;
-            var invmod = exp == 0 ? 1 : (1 << (31 + exp));
-            return unchecked((int)(sign * (((mantissa % int.MaxValue) * invmod) % int.MaxValue)));
+            ulong x = ((ulong)m & P) + ((ulong)m >> 31); // < 2**32
+            x <<= shift;                                 // < 2**62
+            x = (x & P) + (x >> 31);                     // < 2**32
+            x = (x & P) + (x >> 31);                     // <= P + 1
+            if (x >= P) x -= P;
 
-            void DecomposeDouble(in double x, out int Sign, out int Exponent, out long Mantissa) {
-                Debug.Assert(x != 0 && !double.IsInfinity(x) && !double.IsNaN(x));
+            var hash = s * (int)x;
+            return hash == -1 ? -2 : hash;
+        }
 
-                var RawBits = (ulong)BitConverter.DoubleToInt64Bits(x);
-                var RawSign = (int)(RawBits >> 63);
-                var RawExponent = (int)(RawBits >> 52) & 0x7FF;
-                var RawMantissa = (long)(RawBits & 0x000FFFFFFFFFFFFF);
-                var IsDenormal = RawExponent == 0 && RawMantissa != 0;
-                // assumes not infinity, not zero and not NaN
-                Sign = 1 - RawSign * 2;
-                Mantissa = IsDenormal ? RawMantissa : RawMantissa | 0x0010000000000000;
-                Exponent = IsDenormal ? -1074 : RawExponent - 1075;
-            }
+        internal static void DecomposeDouble(in double x, out int sign, out long mantissa, out int exponent) {
+            Debug.Assert(x != 0 && !double.IsInfinity(x) && !double.IsNaN(x));
+
+            var rawBits = (ulong)BitConverter.DoubleToInt64Bits(x);
+            var rawSign = (int)(rawBits >> 63);
+            var rawExponent = (int)(rawBits >> 52) & 0x7FF;
+            var rawMantissa = (long)(rawBits & 0x000FFFFFFFFFFFFF);
+            var isDenormal = rawExponent == 0 && rawMantissa != 0;
+            // assumes not infinity, not zero and not NaN
+            sign = 1 - rawSign * 2;
+            mantissa = isDenormal ? rawMantissa : rawMantissa | 0x0010000000000000;
+            exponent = isDenormal ? -1074 : rawExponent - 1075;
         }
 
         #endregion
@@ -627,6 +625,25 @@ namespace IronPython.Runtime.Operations {
             return Compare(x, y) != 0;
         }
 
+        [SpecialName]
+        [return: MaybeNotImplemented]
+        public static NotImplementedType LessThan(double x, decimal y) => NotImplementedType.Value;
+        [SpecialName]
+        [return: MaybeNotImplemented]
+        public static NotImplementedType LessThanOrEqual(double x, decimal y) => NotImplementedType.Value;
+        [SpecialName]
+        [return: MaybeNotImplemented]
+        public static NotImplementedType GreaterThan(double x, decimal y) => NotImplementedType.Value;
+        [SpecialName]
+        [return: MaybeNotImplemented]
+        public static NotImplementedType GreaterThanOrEqual(double x, decimal y) => NotImplementedType.Value;
+        [SpecialName]
+        [return: MaybeNotImplemented]
+        public static NotImplementedType Equals(double x, decimal y) => NotImplementedType.Value;
+        [SpecialName]
+        [return: MaybeNotImplemented]
+        public static NotImplementedType NotEquals(double x, decimal y) => NotImplementedType.Value;
+
         internal const double PositiveZero = 0.0;
         internal const double NegativeZero = -0.0;
 
@@ -636,6 +653,15 @@ namespace IronPython.Runtime.Operations {
 
         internal static bool IsNegativeZero(double value) {
             return (value == 0.0) && double.IsNegativeInfinity(1.0 / value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool IsNegative(double value) {
+#if NET7_0_OR_GREATER
+            return double.IsNegative(value);
+#else
+            return value < 0.0 || IsNegativeZero(value);
+#endif
         }
 
         internal static int Sign(double value) {
@@ -677,37 +703,6 @@ namespace IronPython.Runtime.Operations {
         }
 
         [SpecialName]
-        public static bool LessThan(double x, decimal y) {
-            return Compare(x, y) < 0;
-        }
-        [SpecialName]
-        public static bool LessThanOrEqual(double x, decimal y) {
-            return Compare(x, y) <= 0;
-        }
-        [SpecialName]
-        public static bool GreaterThan(double x, decimal y) {
-            return Compare(x, y) > 0;
-        }
-        [SpecialName]
-        public static bool GreaterThanOrEqual(double x, decimal y) {
-            return Compare(x, y) >= 0;
-        }
-        [SpecialName]
-        public static bool Equals(double x, decimal y) {
-            return Compare(x, y) == 0;
-        }
-        [SpecialName]
-        public static bool NotEquals(double x, decimal y) {
-            return Compare(x, y) != 0;
-        }
-
-        private static int Compare(double x, decimal y) {
-            if (x > (double)decimal.MaxValue) return +1;
-            if (x < (double)decimal.MinValue) return -1;
-            return ((decimal)x).CompareTo(y);
-        }
-
-        [SpecialName]
         public static bool LessThan(Double x, int y) {
             return x < y;
         }
@@ -732,27 +727,8 @@ namespace IronPython.Runtime.Operations {
             return x != y;
         }
 
-        internal static string Repr(CodeContext/*!*/ context, double self, bool trailingZeroAfterWholeFloat) {
-            if (double.IsNaN(self)) {
-                return "nan";
-            }
-
-            // first format using Python's specific formatting rules...
-            string res = StringFormatter.Format(context, "%.17g", self, trailingZeroAfterWholeFloat: trailingZeroAfterWholeFloat);
-            if (LiteralParser.ParseFloat(res) == self) {
-                return res;
-            }
-#if NETCOREAPP3_1_OR_GREATER
-            Debug.Assert(false);
-#endif
-
-            // if it's not round trippable though use .NET's round-trip format
-            res = self.ToString("R", CultureInfo.InvariantCulture);
-            if (trailingZeroAfterWholeFloat && res.IndexOf('.') == -1) {
-                res += ".0";
-            }
-            return res;
-        }
+        internal static string Repr(CodeContext/*!*/ context, double self, bool trailingZeroAfterWholeFloat)
+            => Schubfach.dtoa(self, trailingZeroAfterWholeFloat);
 
         public static string __repr__(CodeContext/*!*/ context, double self)
             => Repr(context, self, trailingZeroAfterWholeFloat: true);
@@ -790,193 +766,57 @@ namespace IronPython.Runtime.Operations {
             if (formatSpec == string.Empty) return __str__(context, self);
 
             StringFormatSpec spec = StringFormatSpec.FromString(formatSpec);
-            string digits;
+            string digits = DoubleToFormatString(context, self, spec);
 
-            if (Double.IsPositiveInfinity(self) || Double.IsNegativeInfinity(self)) {
-                if (spec.Type != null && char.IsUpper(spec.Type.Value)) {
-                    digits = "INF";
-                } else {
-                    digits = "inf";
-                }
-            } else if (Double.IsNaN(self)) {
-                if (spec.Type != null && char.IsUpper(spec.Type.Value)) {
-                    digits = "NAN";
-                } else {
-                    digits = "nan";
-                }
-            } else {
-                digits = DoubleToFormatString(context, self, spec);
-            }
-
-            if (spec.Sign == null) {
-                // This is special because its not "-nan", it's nan.
-                // Always pass isZero=false so that -0.0 shows up
-                return spec.AlignNumericText(digits, false, Double.IsNaN(self) || Sign(self) > 0);
-            } else {
-                // Always pass isZero=false so that -0.0 shows up
-                return spec.AlignNumericText(digits, false, Double.IsNaN(self) ? true : Sign(self) > 0);
-            }
+            // nan never gets a "-"; isZero is false so that -0.0 keeps its sign
+            return spec.AlignNumericText(digits, false, Double.IsNaN(self) || Sign(self) > 0);
         }
 
         /// <summary>
         /// Returns the digits for the format spec, no sign is included.
         /// </summary>
-        internal static string DoubleToFormatString(CodeContext/*!*/ context, double self, StringFormatSpec/*!*/ spec) {
-            self = Math.Abs(self);
+        /// <param name="addDot0">Without a type, append ".0" to integral values like str() does.</param>
+        internal static string DoubleToFormatString(CodeContext/*!*/ context, double self, StringFormatSpec/*!*/ spec, bool addDot0 = true) {
             const int DefaultPrecision = 6;
             int precision = spec.Precision ?? DefaultPrecision;
+            int minWidth = spec.Fill == '0' && spec.Alignment == '=' && spec.Width is { } width ? ((spec.Sign != null && spec.Sign != '-' || Sign(self) < 0) ? width - 1 : width) : 0;
 
             string digits;
             switch (spec.Type) {
-                case '%': {
-                        string fmt = "0." + new string('0', precision) + "%";
-                        if (spec.ThousandsComma) {
-                            fmt = "#," + fmt;
-                        }
-                        digits = self.ToString(fmt, CultureInfo.InvariantCulture);
-                        break;
-                    }
-                case 'f':
-                case 'F': {
-                        string fmt = "0." + new string('0', precision);
-                        if (spec.ThousandsComma) {
-                            fmt = "#," + fmt;
-                        }
-                        digits = self.ToString(fmt, CultureInfo.InvariantCulture);
-                        break;
-                    }
+                case '%':
+                    digits = FloatFormatter.Format(self * 100, 'f', precision, spec.AlternateForm) + "%";
+                    break;
                 case 'e':
-                case 'E': {
-                        string fmt = "0." + new string('0', precision) + spec.Type + "+00";
-                        if (spec.ThousandsComma) {
-                            fmt = "#," + fmt;
-                        }
-                        digits = self.ToString(fmt, CultureInfo.InvariantCulture);
-                        break;
-                    }
-                case '\0':
-                case null:
-                    if (spec.Precision != null) {
-                        // precision applies to the combined digits before and after the decimal point
-                        // so we first need find out how many digits we have before...
-                        int digitCnt = 1;
-                        double cur = self;
-                        while (cur >= 10) {
-                            cur /= 10;
-                            digitCnt++;
-                        }
-
-                        // Use exponents if we don't have enough room for all the digits before.  If we
-                        // only have as single digit avoid exponents.
-                        if (digitCnt > spec.Precision.Value && digitCnt != 1) {
-                            // first round off the decimal value
-                            self = MathUtils.Round(self, 0 , MidpointRounding.ToEven);
-
-                            // then remove any insignificant digits
-                            double pow = Math.Pow(10, digitCnt - Math.Max(spec.Precision.Value, 1));
-                            self = self - (self % pow);
-
-                            // finally format w/ the requested precision
-                            string fmt = "0.0" + new string('#', spec.Precision.Value);
-
-                            digits = self.ToString(fmt + "e+00", CultureInfo.InvariantCulture);
-                        } else {
-                            // we're including all the numbers to the right of the decimal we can, we explicitly 
-                            // round to match CPython's behavior
-                            int decimalPoints = Math.Max(spec.Precision.Value - digitCnt, 0);
-
-                            self = MathUtils.Round(self, decimalPoints, MidpointRounding.ToEven);
-                            digits = self.ToString("0.0" + new string('#', decimalPoints), CultureInfo.InvariantCulture);
-                        }
-                    } else {
-                        // just the default formatting
-                        if (IncludeExponent(self)) {
-                            digits = self.ToString("0.#e+00", CultureInfo.InvariantCulture);
-                        } else if (spec.ThousandsComma) {
-                            digits = self.ToString("#,0.0###", CultureInfo.InvariantCulture);
-                        } else {
-                            digits = self.ToString("0.0###", CultureInfo.InvariantCulture);
-                        }
-                    }
+                case 'E':
+                case 'f':
+                case 'F':
+                case 'g':
+                case 'G':
+                    digits = FloatFormatter.Format(self, spec.Type.Value, precision, spec.AlternateForm);
                     break;
                 case 'n':
-                case 'g':
-                case 'G': {
-                        // precision applies to the combined digits before and after the decimal point
-                        // so we first need find out how many digits we have before...
-                        int digitCnt = 1;
-                        double cur = self;
-                        while (cur >= 10) {
-                            cur /= 10;
-                            digitCnt++;
-                        }
-
-                        // Use exponents if we don't have enough room for all the digits before.  If we
-                        // only have as single digit avoid exponents.
-                        if (digitCnt > precision && digitCnt != 1) {
-                            // first round off the decimal value
-                            self = MathUtils.Round(self, 0, MidpointRounding.ToEven);
-
-                            // then remove any insignificant digits
-                            double pow = Math.Pow(10, digitCnt - Math.Max(precision, 1));
-                            double rest = self / pow;
-                            self = self - self % pow;
-                            if ((rest % 1) >= .5) {
-                                // round up
-                                self += pow;
-                            }
-
-                            string fmt;
-                            if (spec.Precision > 1 || digitCnt > 6) {
-                                // include the requested precision to the right of the decimal
-                                fmt = "0.#" + new string('#', precision);
-                            } else {
-                                // zero precision, no decimal
-                                fmt = "0";
-                            }
-                            if (spec.ThousandsComma) {
-                                fmt = "#," + fmt;
-                            }
-
-                            digits = self.ToString(fmt + (spec.Type == 'G' ? "E+00" : "e+00"), CultureInfo.InvariantCulture);
-                        } else {
-                            // we're including all the numbers to the right of the decimal we can, we explicitly 
-                            // round to match CPython's behavior
-                            if (self < 1) {
-                                // no implicit 0
-                                digitCnt--;
-                            }
-                            int decimalPoints = Math.Max(precision - digitCnt, 0);
-
-                            self = MathUtils.Round(self, decimalPoints, MidpointRounding.ToEven);
-
-                            if (spec.Type == 'n' && context.LanguageContext.NumericCulture != PythonContext.CCulture) {
-                                if (digitCnt != precision && (self % 1) != 0) {
-                                    digits = self.ToString("#,0.0" + new string('#', decimalPoints), context.LanguageContext.NumericCulture);
-                                } else {
-                                    // leave out the decimal if the precision == # of digits or we have a whole number
-                                    digits = self.ToString("#,0", context.LanguageContext.NumericCulture);
-                                }
-                            } else {
-                                if (digitCnt != precision && (self % 1) != 0) {
-                                    digits = self.ToString("0.0" + new string('#', decimalPoints), CultureInfo.InvariantCulture);
-                                } else {
-                                    // leave out the decimal if the precision == # of digits or we have a whole number
-                                    digits = self.ToString("0", CultureInfo.InvariantCulture);
-                                }
-                            }
-                        }
+                    digits = FloatFormatter.Format(self, 'g', precision, spec.AlternateForm);
+                    CultureInfo culture = context.LanguageContext.NumericCulture;
+                    if (culture != PythonContext.CCulture) {
+                        NumberFormatInfo nfi = culture.NumberFormat;
+                        digits = digits.Replace(".", nfi.NumberDecimalSeparator);
+                        digits = FloatFormatter.AddGrouping(digits, nfi.NumberGroupSeparator, nfi.NumberGroupSizes, minWidth);
                     }
+                    return digits;
+                case '\0':
+                case null:
+                    digits = FloatFormatter.Format(self, spec.Precision.HasValue ? 'g' : 'r', precision, spec.AlternateForm, addDot0);
                     break;
                 default:
                     throw PythonOps.ValueError("Unknown format code '{0}' for object of type 'float'", spec.TypeRepr);
             }
 
+            if (spec.ThousandsComma) {
+                digits = FloatFormatter.AddGrouping(digits, ",", minWidth);
+            } else if (spec.ThousandsUnderscore) {
+                digits = FloatFormatter.AddGrouping(digits, "_", minWidth);
+            }
             return digits;
-        }
-
-        private static bool IncludeExponent(double self) {
-            return self >= 1e12 || (self != 0 && self <= 0.00009);
         }
 
         private static string DefaultFloatFormat() {
@@ -1044,7 +884,7 @@ namespace IronPython.Runtime.Operations {
             }
 
             var result = MathUtils.Round(self, ndigits, MidpointRounding.ToEven);
-            
+
             if (double.IsInfinity(result)) {
                 throw PythonOps.OverflowError("rounded value too large to represent");
             }
@@ -1136,7 +976,7 @@ namespace IronPython.Runtime.Operations {
 
         [SpecialName]
         public static object Power(float x, float y) {
-            // the return value is complex when x is negative and y is fractional. 
+            // the return value is complex when x is negative and y is fractional.
             return DoubleOps.Power(x, y);
         }
 
@@ -1154,17 +994,17 @@ namespace IronPython.Runtime.Operations {
             return (float)(double)DoubleOps.NewFloat(context, TypeCache.Single, x);
         }
 
-        public static string __str__(CodeContext/*!*/ context, float x) {
-            // Python does not natively support System.Single. However, we try to provide
-            // formatting consistent with System.Double.
-            return StringFormatter.Format(context, "%.6g", x, trailingZeroAfterWholeFloat: true);
-        }
+        public static string __str__(CodeContext/*!*/ context, float x)
+            => Schubfach.ftoa(x);
 
         public static string __repr__(CodeContext/*!*/ context, float self) {
             return __str__(context, self);
         }
 
         public static string __format__(CodeContext/*!*/ context, float self, [NotNone] string/*!*/ formatSpec) {
+            // format(x, '') must be equal to str(x), which is not the same as str((double)x)
+            if (formatSpec.Length == 0) return __str__(context, self);
+
             return DoubleOps.__format__(context, self, formatSpec);
         }
 
@@ -1175,5 +1015,9 @@ namespace IronPython.Runtime.Operations {
         public static double __float__(float x) {
             return x;
         }
+
+        public static object __round__(float self) => DoubleOps.__round__(self);
+
+        public static float __round__(float self, object ndigits) => (float)DoubleOps.__round__(self, ndigits);
     }
 }

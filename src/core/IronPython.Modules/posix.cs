@@ -5,12 +5,14 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 
+using Microsoft.Scripting;
 using Microsoft.Scripting.Runtime;
 using Microsoft.Win32.SafeHandles;
 
@@ -18,6 +20,7 @@ using Mono.Unix;
 using Mono.Unix.Native;
 
 using IronPython.Runtime;
+using IronPython.Runtime.Operations;
 
 namespace IronPython.Modules {
     // This file contains exclusively functions used on POSIX systems, heavily dependent on Mono.Unix.
@@ -98,7 +101,7 @@ namespace IronPython.Modules {
                     // set close-on-exec flag
                     int flags = Syscall.fcntl(fd2, FcntlCommand.F_GETFD);
                     if (flags == -1) throw GetLastUnixError();
-    
+
                     flags |= PythonFcntl.FD_CLOEXEC;
                     flags = Syscall.fcntl(fd2, FcntlCommand.F_SETFD, flags);
                     if (flags == -1) throw GetLastUnixError();
@@ -118,6 +121,12 @@ namespace IronPython.Modules {
             if (Syscall.chmod(path, NativeConvert.ToFilePermissions((uint)mode)) == 0) return;
             throw GetLastUnixError(path);
         }
+
+
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        private static int umaskUnix(int mask)
+            => (int)NativeConvert.FromFilePermissions(Syscall.umask(NativeConvert.ToFilePermissions((uint)mask)));
 
 
         [SupportedOSPlatform("linux")]
@@ -153,6 +162,14 @@ namespace IronPython.Modules {
             return LightExceptions.Throw(GetLastUnixError(path));
         }
 
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        private static object lstatUnix(string path) {
+            if (Syscall.lstat(path, out Stat buf) == 0) {
+                return new stat_result(buf);
+            }
+            return LightExceptions.Throw(GetLastUnixError(path));
+        }
 
         [SupportedOSPlatform("linux")]
         [SupportedOSPlatform("macos")]
@@ -186,6 +203,55 @@ namespace IronPython.Modules {
                 return new uname_result(info.sysname, info.nodename, info.release, info.version, info.machine);
             }
             throw GetLastUnixError();  // rare
+        }
+
+        [PythonHidden(PlatformsAttribute.PlatformFamily.Windows)]
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        [Documentation("Return a string representing the path to which the symbolic link points.")]
+        public static string readlink(CodeContext context, [NotNone] string path, [ParamDictionary] IDictionary<string, object> kwargs)
+            => readlinkUnix(path, kwargs).ToFsString(context);
+
+        [PythonHidden(PlatformsAttribute.PlatformFamily.Windows)]
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        [Documentation("")]
+        public static Bytes readlink(CodeContext context, [NotNone] Bytes path, [ParamDictionary] IDictionary<string, object> kwargs)
+            => readlinkUnix(path.ToFsString(context), kwargs);
+
+        [PythonHidden(PlatformsAttribute.PlatformFamily.Windows)]
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        [Documentation("")]
+        public static object readlink(CodeContext context, object? path, [ParamDictionary] IDictionary<string, object> kwargs) {
+            return ToFsPath(context, path, nameof(path)) switch {
+                string s => readlink(context, s, kwargs),
+                Extensible<string> es => readlink(context, es.Value, kwargs),
+                Bytes b => readlink(context, b, kwargs),
+                _ => throw new InvalidOperationException(),
+            };
+        }
+
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        private static Bytes readlinkUnix(string path, IDictionary<string, object> kwargs) {
+            foreach (var key in kwargs.Keys) {
+                switch (key) {
+                    case "dir_fd":
+                        if (kwargs[key] is not null) throw new NotImplementedException();
+                        break;
+                    default:
+                        throw PythonOps.TypeError("'{0}' is an invalid keyword argument for readlink()", key);
+                }
+            }
+
+            var buf = new byte[4096];
+            while (true) {
+                long len = Syscall.readlink(path, buf);
+                if (len < 0) throw GetLastUnixError(path);
+                if (len < buf.Length) return Bytes.Make(buf.AsSpan(0, (int)len).ToArray());
+                buf = new byte[buf.Length * 2];
+            }
         }
 
         [PythonHidden(PlatformsAttribute.PlatformFamily.Windows)]
@@ -232,6 +298,57 @@ namespace IronPython.Modules {
         [SupportedOSPlatform("macos")]
         private static bool isattyUnix(int fd) {
             return Syscall.isatty(fd);
+        }
+
+
+        [PythonHidden(PlatformsAttribute.PlatformFamily.Windows)]
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        [Documentation("""
+            get_blocking(fd) -> bool
+
+            Get the blocking mode of the file descriptor:
+            False if the O_NONBLOCK flag is set, True if the flag is cleared.
+            """)]
+        public static bool get_blocking(int fd)
+            => (GetFileStatusFlags(fd) & NativeConvert.FromOpenFlags(OpenFlags.O_NONBLOCK)) == 0;
+
+        [PythonHidden(PlatformsAttribute.PlatformFamily.Windows)]
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        [Documentation("""
+            set_blocking(fd, blocking)
+
+            Set the blocking mode of the specified file descriptor.
+            Set the O_NONBLOCK flag if blocking is False,
+            clear the O_NONBLOCK flag otherwise.
+            """)]
+        public static void set_blocking(int fd, bool blocking) {
+            int flags = GetFileStatusFlags(fd);
+            int nonblock = NativeConvert.FromOpenFlags(OpenFlags.O_NONBLOCK);
+            int newFlags = blocking ? flags & ~nonblock : flags | nonblock;
+            if (newFlags == flags) return;
+
+            int result;
+            Errno errno;
+            do {
+                result = Syscall.fcntl(fd, FcntlCommand.F_SETFL, newFlags);
+            } while (UnixMarshal.ShouldRetrySyscall(result, out errno));
+
+            if (result == -1) throw GetOsError(NativeConvert.FromErrno(errno));
+        }
+
+        [SupportedOSPlatform("linux")]
+        [SupportedOSPlatform("macos")]
+        private static int GetFileStatusFlags(int fd) {
+            int result;
+            Errno errno;
+            do {
+                result = Syscall.fcntl(fd, FcntlCommand.F_GETFL);
+            } while (UnixMarshal.ShouldRetrySyscall(result, out errno));
+
+            if (result == -1) throw GetOsError(NativeConvert.FromErrno(errno));
+            return result;
         }
 
 #endif

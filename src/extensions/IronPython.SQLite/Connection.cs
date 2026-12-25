@@ -58,11 +58,14 @@ namespace IronPython.SQLite
             private List<WeakReference> statements = new List<WeakReference>();
             private int created_statements = 0;
 
-            private Dictionary<object, object> function_pinboard = new Dictionary<object, object>();
+            private readonly HashSet<object> function_pinboard = new();
 
             internal Sqlite3.sqlite3 db;
 
-            internal bool inTransaction = false;
+            internal bool inTransaction => this.db != null && Sqlite3.sqlite3_get_autocommit(this.db) == 0;
+
+            public bool in_transaction => inTransaction;
+
             internal int thread_ident = Environment.CurrentManagedThreadId;
 
             private static readonly Dictionary<object, object> emptyKwargs= new Dictionary<object, object>();
@@ -86,7 +89,7 @@ namespace IronPython.SQLite
             public Connection(string database,
                 double timeout=0.0,
                 int detect_types=0,
-                string isolation_level=null,
+                string isolation_level="",
                 bool check_same_thread=true,
                 object factory=null,
                 int cached_statements=0)
@@ -97,7 +100,7 @@ namespace IronPython.SQLite
                 if(rc != Sqlite3.SQLITE_OK)
                     throw GetSqliteError(this.db, null);
 
-                setIsolationLevel(isolation_level ?? "");
+                setIsolationLevel(isolation_level);
 
                 this.detect_types = detect_types;
                 this.timeout = timeout;
@@ -147,9 +150,7 @@ namespace IronPython.SQLite
                     throw GetSqliteError(this.db, statement);
 
                 rc = Util.Step(statement);
-                if(rc == Sqlite3.SQLITE_DONE)
-                    this.inTransaction = true;
-                else
+                if(rc != Sqlite3.SQLITE_DONE)
                     throw GetSqliteError(this.db, statement);
 
                 rc = Sqlite3.sqlite3_finalize(statement);
@@ -171,9 +172,7 @@ namespace IronPython.SQLite
                         throw GetSqliteError(this.db, null);
 
                     rc = Util.Step(statement);
-                    if(rc == Sqlite3.SQLITE_DONE)
-                        this.inTransaction = false;
-                    else
+                    if(rc != Sqlite3.SQLITE_DONE)
                         throw GetSqliteError(this.db, statement);
 
                     rc = Sqlite3.sqlite3_finalize(statement);
@@ -198,9 +197,7 @@ namespace IronPython.SQLite
                         throw GetSqliteError(this.db, null);
 
                     rc = Util.Step(statement);
-                    if(rc == Sqlite3.SQLITE_DONE)
-                        this.inTransaction = false;
-                    else
+                    if(rc != Sqlite3.SQLITE_DONE)
                         throw GetSqliteError(this.db, statement);
 
                     rc = Sqlite3.sqlite3_finalize(statement);
@@ -286,7 +283,7 @@ namespace IronPython.SQLite
                 if(rc != Sqlite3.SQLITE_OK)
                     throw MakeOperationalError("Error creating function");
                 else
-                    this.function_pinboard[func] = null;
+                    this.function_pinboard.Add(func);
             }
 
             private static void callUserFunction(Sqlite3.sqlite3_context ctx, int argc, sqlite3_value[] argv)
@@ -459,7 +456,7 @@ namespace IronPython.SQLite
                 if(rc != Sqlite3.SQLITE_OK)
                     throw MakeOperationalError("Error creating aggregate");
                 else
-                    this.function_pinboard[aggregate_class] = null;
+                    this.function_pinboard.Add(aggregate_class);
             }
 
             #endregion
@@ -563,7 +560,6 @@ namespace IronPython.SQLite
                 {
                     this._isolation_level = null;
                     this.commit();
-                    this.inTransaction = false;
                 }
                 else
                 {

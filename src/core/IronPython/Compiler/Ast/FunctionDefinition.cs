@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 using IronPython.Runtime;
 using IronPython.Runtime.Operations;
@@ -107,22 +108,59 @@ namespace IronPython.Compiler.Ast {
 
         public Statement Body { get; set; }
 
+        internal override bool HasLineNumber => Body.CanThrow;
+
         public SourceLocation Header => GlobalParent.IndexToLocation(HeaderIndex);
 
         public int HeaderIndex { get; set; }
 
         public override string Name => _name;
 
+        /// <summary>
+        /// The name of the variable the function is bound to. It differs from <see cref="Name"/>
+        /// if the name is private and gets mangled because it is defined in a class.
+        /// </summary>
+        internal string BindingName {
+            get => _bindingName ?? Name;
+            set => _bindingName = value;
+        }
+        private string _bindingName;
+
         public IList<Expression> Decorators { get; internal set; }
 
         public Expression ReturnAnnotation { get; internal set; }
 
+#if FEATURE_NET_ASYNC
+        // Under .NET-async, async functions are compiled directly to a Task<object?> via the DLR's AsyncExpression
+        // rather than reused through the generator state machine, so IsAsync does not imply generator-shaped emission.
         internal override bool IsGeneratorMethod => IsGenerator;
+
+        // Async-generator (PEP 525) channels. The StrongBox *values* are per-async-generator instance,
+        // allocated per stack frame at runtime in the function body.
+        // Declared/assigned in the body, captured by the generator (its yields read them through Parent),
+        // and handed to the PythonAsyncGenerator wrapper, which writes them before each resume:
+        //   AsyncSendSlot  — the value of `x = yield z` (asend(v); None for __anext__/async for).
+        //   AsyncThrowSlot — an exception to rethrow at the yield resume point (athrow/aclose).
+        private readonly MSAst.ParameterExpression _asyncSendSlot = MSAst.Expression.Variable(typeof(StrongBox<object>), "$asyncSend");
+        private readonly MSAst.ParameterExpression _asyncThrowSlot = MSAst.Expression.Variable(typeof(StrongBox<Exception>), "$asyncThrow");
+
+        internal MSAst.ParameterExpression AsyncSendSlot => _asyncSendSlot;
+        internal MSAst.ParameterExpression AsyncThrowSlot => _asyncThrowSlot;
+
+        // The AsyncBodyFrame of an async body that pushes its own frame, one per call. Declared in the function that creates the coroutine
+        // or async generator, captured by the async body, which hands its frame over to it, and set as the observer of the body's driver,
+        // so that the frame moves along with the body.
+        private readonly MSAst.ParameterExpression _asyncFrame = MSAst.Expression.Variable(typeof(AsyncBodyFrame), "$asyncFrame");
+#else
+        internal override bool IsGeneratorMethod => IsGenerator || IsAsync;
+#endif
 
         /// <summary>
         /// The function is a generator
         /// </summary>
         public bool IsGenerator { get; set; }
+
+        internal bool IsGeneratorExpression { get; set; }
 
         internal bool GeneratorStop { get; set; }
 
@@ -182,8 +220,18 @@ namespace IronPython.Compiler.Ast {
                     fa |= FunctionAttributes.ContainsTryFinally;
                 }
 
+#if FEATURE_NET_ASYNC
                 if (IsGenerator) {
                     fa |= FunctionAttributes.Generator;
+                }
+#else
+                if (IsGenerator || IsAsync) {
+                    fa |= FunctionAttributes.Generator;
+                }
+#endif
+
+                if (IsAsync) {
+                    fa |= FunctionAttributes.Coroutine;
                 }
 
                 if (GeneratorStop) {
@@ -283,9 +331,12 @@ namespace IronPython.Compiler.Ast {
             MSAst.Expression function = MakeFunctionExpression();
             return GlobalParent.AddDebugInfoAndVoid(
                 AssignValue(Parent.GetVariableExpression(PythonVariable), function),
-                new SourceSpan(GlobalParent.IndexToLocation(StartIndex), GlobalParent.IndexToLocation(HeaderIndex))
+                StatementSpan
             );
         }
+
+        // The span of the sequence point of the statement: from its start to the end of its header.
+        private SourceSpan StatementSpan => new SourceSpan(GlobalParent.IndexToLocation(StartIndex), Header);
 
         /// <summary>
         /// Returns an expression which creates the function object.
@@ -296,9 +347,8 @@ namespace IronPython.Compiler.Ast {
             var annotations = new List<MSAst.Expression>();
 
             if (ReturnAnnotation != null) {
-                // value needs to come before key in the array
-                annotations.Add(AstUtils.Convert(ReturnAnnotation, typeof(object)));
                 annotations.Add(Ast.Constant("return", typeof(string)));
+                annotations.Add(AstUtils.Convert(ReturnAnnotation, typeof(object)));
             }
 
             foreach (var param in _parameters) {
@@ -307,15 +357,13 @@ namespace IronPython.Compiler.Ast {
                 }
 
                 if (param.Kind == ParameterKind.KeywordOnly && param.DefaultValue != null) {
-                    // value needs to come before key in the array
-                    kwdefaults.Add(AstUtils.Convert(param.DefaultValue, typeof(object)));
                     kwdefaults.Add(Ast.Constant(param.Name, typeof(string)));
+                    kwdefaults.Add(AstUtils.Convert(param.DefaultValue, typeof(object)));
                 }
 
                 if (param.Annotation != null) {
-                    // value needs to come before key in the array
-                    annotations.Add(AstUtils.Convert(param.Annotation, typeof(object)));
                     annotations.Add(Ast.Constant(param.Name, typeof(string)));
+                    annotations.Add(AstUtils.Convert(param.Annotation, typeof(object)));
                 }
             }
 
@@ -332,14 +380,14 @@ namespace IronPython.Compiler.Ast {
                 ret = Ast.Call(
                     AstMethods.MakeFunctionDebug,                                                   // method
                     Parent.LocalContext,                                                            // 1. Emit CodeContext
-                    FuncCodeExpr,                                                                   // 2. FunctionCode                        
+                    FuncCodeExpr,                                                                   // 2. FunctionCode
                     ((IPythonGlobalExpression)GetVariableExpression(_nameVariable)).RawValue(),     // 3. module name
                     defaults.Count == 0 ?                                                           // 4. default values
                         AstUtils.Constant(null, typeof(object[])) :
                         (MSAst.Expression)Ast.NewArrayInit(typeof(object), defaults),
                     kwdefaults.Count == 0 ? AstUtils.Constant(null, typeof(PythonDictionary)) :
                         (MSAst.Expression)Ast.Call(                                                 // 5. kwdefaults
-                            AstMethods.MakeDictFromItems,
+                            AstMethods.MakeDictFromKeyValueItems,
                             Ast.NewArrayInit(
                                 typeof(object),
                                 kwdefaults
@@ -347,14 +395,20 @@ namespace IronPython.Compiler.Ast {
                         ),
                     annotations.Count == 0 ? AstUtils.Constant(null, typeof(PythonDictionary)) :
                         (MSAst.Expression)Ast.Call(                                                 // 6. annotations
-                            AstMethods.MakeDictFromItems,
+                            AstMethods.MakeDictFromKeyValueItems,
                             Ast.NewArrayInit(
                                 typeof(object),
                                 annotations
                             )
                         ),
-                    IsGenerator ?
-                        (MSAst.Expression)new PythonGeneratorExpression(code, GlobalParent.PyContext.Options.CompilationThreshold) :
+#if FEATURE_NET_ASYNC
+                    // Async generators are lowered via AsyncEnumerableExpression in the body,
+                    // so they must not be wrapped as a PythonGenerator here — only plain (non-async) generators are.
+                    (IsGenerator && !IsAsync) ?
+#else
+                    (IsGenerator || IsAsync) ?
+#endif
+                        (MSAst.Expression)new PythonGeneratorExpression(code, GlobalParent.PyContext.Options.CompilationThreshold, IsAsync) :
                         (MSAst.Expression)code
                 );
             } else {
@@ -368,7 +422,7 @@ namespace IronPython.Compiler.Ast {
                         (MSAst.Expression)Ast.NewArrayInit(typeof(object), defaults),
                     kwdefaults.Count == 0 ? AstUtils.Constant(null, typeof(PythonDictionary)) :
                         (MSAst.Expression)Ast.Call(                                                 // 5. kwdefaults
-                            AstMethods.MakeDictFromItems,
+                            AstMethods.MakeDictFromKeyValueItems,
                             Ast.NewArrayInit(
                                 typeof(object),
                                 kwdefaults
@@ -376,7 +430,7 @@ namespace IronPython.Compiler.Ast {
                         ),
                     annotations.Count == 0 ? AstUtils.Constant(null, typeof(PythonDictionary)) :
                         (MSAst.Expression)Ast.Call(                                                 // 6. annotations
-                            AstMethods.MakeDictFromItems,
+                            AstMethods.MakeDictFromKeyValueItems,
                             Ast.NewArrayInit(
                                 typeof(object),
                                 annotations
@@ -403,7 +457,18 @@ namespace IronPython.Compiler.Ast {
 
             var variable = Parent.GetVariableExpression(PythonVariable);
 
+            // The same sequence point as in Reduce. A loop that the interpreter compiles reduces the statement again, and finds the line of
+            // its sequence point only among those that the interpreter recorded (see LoopCompiler in the DLR).
+            SourceSpan span = StatementSpan;
+            if (span.IsValid) {
+                compiler.Compile(Ast.DebugInfo(GlobalParent.Document, span.Start.Line, span.Start.Column, span.End.Line, span.End.Column));
+            }
+
             CompileAssignment(compiler, variable, CreateFunctionInstructions);
+
+            if (span.IsValid) {
+                compiler.Compile(Ast.ClearDebugInfo(GlobalParent.Document));
+            }
         }
 
         private void CreateFunctionInstructions(LightCompiler compiler) {
@@ -597,7 +662,7 @@ namespace IronPython.Compiler.Ast {
 
         /// <summary>
         /// Creates the LambdaExpression which implements the body of the function.
-        /// 
+        ///
         /// The functions signature is either "object Function(PythonFunction, ...)"
         /// where there is one object parameter for each user defined parameter or
         /// object Function(PythonFunction, object[]) for functions which take more
@@ -645,17 +710,25 @@ namespace IronPython.Compiler.Ast {
             InitializeParameters(init, needsWrapperMethod, parameters);
 
             List<MSAst.Expression> statements = new List<MSAst.Expression>();
-            // add beginning sequence point
-            var start = GlobalParent.IndexToLocation(StartIndex);
-            statements.Add(GlobalParent.AddDebugInfo(
-                AstUtils.Empty(),
-                new SourceSpan(new SourceLocation(0, start.Line, start.Column), new SourceLocation(0, start.Line, int.MaxValue))));
+
+            // Add beginning sequence point: the location of the 'call' trace event. Async functions included, since this is their body too;
+            // their outer factory, which only creates the coroutine, is not traced (as in CPython).
+            statements.Add(MakeFunctionEntrySequencePoint(StartIndex));
 
 
-            // For generators, we need to do a check before the first statement for Generator.Throw() / Generator.Close().
+            // Whether the body runs in a PythonGenerator, which drives it through the generator rewriter's state machine.
+#if FEATURE_NET_ASYNC
+            // Async functions and async generators have no backing PythonGenerator: they lower to a Task via AsyncExpression,
+            // or to an IAsyncEnumerable via AsyncEnumerableExpression.
+            bool inPythonGenerator = IsGenerator && !IsAsync;
+#else
+            bool inPythonGenerator = IsGenerator || IsAsync;
+#endif
+
+            // For generators/coroutines, we need to do a check before the first statement for Generator.Throw() / Generator.Close().
             // The exception traceback needs to come from the generator's method body, and so we must do the check and throw
             // from inside the generator.
-            if (IsGenerator) {
+            if (inPythonGenerator) {
                 MSAst.Expression s1 = YieldExpression.CreateCheckThrowExpression(SourceSpan.None);
                 statements.Add(s1);
             }
@@ -667,15 +740,90 @@ namespace IronPython.Compiler.Ast {
             statements.Add(Body);
             MSAst.Expression body = Ast.Block(statements);
 
+#if FEATURE_NET_ASYNC
+            MSAst.ParameterExpression asyncFrame = null;
+#endif
             if (Body.CanThrow && GlobalParent.PyContext.PythonOptions.Frames) {
-                body = AddFrame(LocalContext, Ast.Property(_functionParam, typeof(PythonFunction).GetProperty(nameof(PythonFunction.__code__))), body);
-                locals.Add(FunctionStackVariable);
+                MSAst.Expression codeObject = Ast.Property(_functionParam, typeof(PythonFunction).GetProperty(nameof(PythonFunction.__code__)));
+                if (inPythonGenerator) {
+                    body = AddGeneratorFrame(LocalContext, codeObject, body, publishLineNumber: HasLineNumber);
+#if FEATURE_NET_ASYNC
+                } else if (IsAsync) {
+                    asyncFrame = _asyncFrame;
+                    body = AddAsyncFrame(LocalContext, asyncFrame, codeObject, body, publishLineNumber: HasLineNumber);
+#endif
+                } else {
+                    body = AddFrame(LocalContext, codeObject, body, publishLineNumber: HasLineNumber);
+                    locals.Add(FunctionStackVariable);
+                }
             }
 
             body = AddProfiling(body);
             body = WrapScopeStatements(body, Body.CanThrow);
             body = Ast.Block(body, AstUtils.Empty());
             body = AddReturnTarget(body);
+
+#if FEATURE_NET_ASYNC
+            // Under .NET-async, an `async def` body returns a PythonCoroutine wrapping a Task<object?>.
+            if (IsAsync) {
+                if (IsGenerator) {
+                    // Async generator: the body has both `await` and `yield`. Lower it to an
+                    // IAsyncEnumerable<object?> via AsyncEnumerableExpression, sharing the generator label so
+                    // the body's yields and the rewritten awaits land in one generator, then wrap it in a
+                    // PythonAsyncGenerator. The send/throw slots are per-generator StrongBoxes captured by the
+                    // generator (the body's yields read them) AND handed to the wrapper, which writes them
+                    // before each resume — see AsyncSendSlot / AsyncThrowSlot.
+                    var cts = MSAst.Expression.Variable(typeof(CancellationTokenSource), "$cts");
+                    var ctToken = MSAst.Expression.Property(cts, nameof(CancellationTokenSource.Token));
+                    var sendSlot = AsyncSendSlot;
+                    var throwSlot = AsyncThrowSlot;
+                    var asyncBody = AstUtils.AsyncEnumerable(Name, body, GeneratorLabel, interrupts: null, ctToken);
+                    if (asyncFrame is not null) {
+                        asyncBody = asyncBody.WithObserver(asyncFrame);
+                    }
+                    body = MSAst.Expression.Block(
+                        [cts, sendSlot, throwSlot],
+                        MSAst.Expression.Assign(cts, MSAst.Expression.New(typeof(CancellationTokenSource))),
+                        MSAst.Expression.Assign(sendSlot, MSAst.Expression.New(typeof(StrongBox<object>))),
+                        MSAst.Expression.Assign(throwSlot, MSAst.Expression.New(typeof(StrongBox<Exception>))),
+                        Ast.Call(
+                            AstMethods.MakeAsyncGenerator,
+                            _functionParam,
+                            asyncBody,
+                            sendSlot,
+                            throwSlot,
+                            cts));
+                } else {
+                    // Plain async def: the body returns a PythonCoroutine wrapping a Task<object?>.
+                    // Lazy start: hand MakeAsyncCoroutine a thunk (Func<Task<object?>>) instead of an already-running Task,
+                    // so the body doesn't execute until the coroutine is first driven (send/AsTask).
+                    // This makes calling an async def side-effect-free (PEP 492) and lets the body's first await capture the driver's SynchronizationContext
+                    // rather than whatever context happened to be current at construction.
+                    // The AsyncInterruptSource is shared by AsyncExpression, which threads it into AsyncHelpers.DriveAsync,
+                    // and PythonCoroutine, which uses it to implement coro.throw(exc).
+                    var interrupts = MSAst.Expression.Variable(typeof(Microsoft.Scripting.Runtime.AsyncInterruptSource), "$interrupts");
+                    var asyncBody = AstUtils.Async(Name, body, interrupts);
+                    if (asyncFrame is not null) {
+                        asyncBody = asyncBody.WithObserver(asyncFrame);
+                    }
+                    body = MSAst.Expression.Block(
+                        [interrupts],
+                        MSAst.Expression.Assign(interrupts, MSAst.Expression.New(typeof(Microsoft.Scripting.Runtime.AsyncInterruptSource))),
+                        Ast.Call(
+                            AstMethods.MakeAsyncCoroutine,
+                            _functionParam,
+                            MSAst.Expression.Lambda<Func<Task<object>>>(asyncBody),
+                            interrupts));
+                }
+                if (asyncFrame is not null) {
+                    // A new AsyncBodyFrame for each call, so that each coroutine or async generator moves its own frame.
+                    body = MSAst.Expression.Block(
+                        [asyncFrame],
+                        MSAst.Expression.Assign(asyncFrame, MSAst.Expression.New(typeof(AsyncBodyFrame))),
+                        body);
+                }
+            }
+#endif
 
             MSAst.Expression bodyStmt = body;
             if (localContext != null) {
@@ -710,6 +858,13 @@ namespace IronPython.Compiler.Ast {
         internal override LightLambdaExpression GetLambda() => EnsureFunctionLambda();
 
         internal FunctionCode FunctionCode => GetOrMakeFunctionCode();
+
+        private MSAst.Expression MakeFunctionEntrySequencePoint(int index) {
+            var loc = GlobalParent.IndexToLocation(index);
+            return GlobalParent.AddDebugInfo(
+                AstUtils.Empty(),
+                new SourceSpan(new SourceLocation(0, loc.Line, loc.Column), new SourceLocation(0, loc.Line, int.MaxValue)));
+        }
 
         private static MSAst.Expression/*!*/ AddDefaultReturn(MSAst.Expression/*!*/ body, Type returnType) {
             if (body.Type == typeof(void) && returnType != typeof(void)) {
@@ -825,7 +980,22 @@ namespace IronPython.Compiler.Ast {
         private static Type GetDelegateType(Parameter[] parameters, bool wrapper, out Delegate originalTarget)
             => PythonCallTargets.GetPythonTargetType(wrapper, parameters.Length, out originalTarget);
 
-        internal override bool CanThrow => false;
+        internal override bool CanThrow {
+            get {
+                // the name is bound in a namespace that can be a user mapping: outside a function (exec locals, __prepare__),
+                // and for a global name, since IronPython binds it through a dict subclass's __setitem__, unlike CPython
+                if (Parent is not FunctionDefinition || PythonVariable?.Kind == VariableKind.Global
+                        || Decorators is { Count: > 0 } || ReturnAnnotation is { CanThrow: true }) {
+                    return true;
+                }
+                foreach (Parameter p in _parameters) {
+                    if (p.DefaultValue is { CanThrow: true } || p.Annotation is { CanThrow: true }) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
 
         internal override void RewriteBody(MSAst.ExpressionVisitor visitor) {
             _dlrBody = null;    // clear the cached body if we've been reduced

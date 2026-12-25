@@ -11,6 +11,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Linq;
+using System.Numerics;
 
 using IronPython.Runtime.Operations;
 using IronPython.Runtime.Types;
@@ -232,8 +233,6 @@ namespace IronPython.Runtime {
             if (strides != null && shape == null)
                 return false;
             if (ndim > 1 && (shape == null || shape.Count != ndim))
-                return false;
-            if (strides != null && strides.Count != ndim)
                 return false;
             if (strides == null && offset != 0)
                 return false;
@@ -516,7 +515,7 @@ namespace IronPython.Runtime {
         }
 
         private static bool IsSupportedTypecode(char code) {
-            return ValidCodes.IndexOf(code) >= 0;
+            return ValidCodes.Contains(code);
         }
 
         private static void UnpackBytes(char typecode, object o, Span<byte> dest) {
@@ -581,7 +580,7 @@ namespace IronPython.Runtime {
                 case 'N': // unsigned index
                 case 'q': // signed long long
                 case 'Q': // unsigned long long
-                    if (!PythonOps.IsNumericObject(value)) {
+                    if (!PythonOps.TryToIndex(value, out value)) {
                         throw PythonOps.TypeError("memoryview: invalid type for format '{0}'", _format);
                     }
 
@@ -589,7 +588,7 @@ namespace IronPython.Runtime {
                         throw PythonOps.ValueError("memoryview: invalid value for format '{0}'", _format);
                     }
 
-                    if (typecode == 'Q') {
+                    if (typecode is 'Q' or 'L' or 'N') {
                         value = Converter.ConvertToUInt64(value);
                     } else {
                         value = Converter.ConvertToInt64(value);
@@ -597,11 +596,10 @@ namespace IronPython.Runtime {
                     break;
 
                 case 'P': // void pointer
-                    if (!PythonOps.IsNumericObject(value)) {
+                    if (!PythonOps.TryToIndex(value, out BigInteger bi)) {
                         throw PythonOps.TypeError("memoryview: invalid type for format '{0}'", _format);
                     }
 
-                    var bi = Converter.ConvertToBigInteger(value);
                     if (TypecodeOps.CausesOverflow(bi, typecode)) {
                         throw PythonOps.ValueError("memoryview: invalid value for format '{0}'", _format);
                     }
@@ -829,7 +827,7 @@ namespace IronPython.Runtime {
             }
 
             if (firstOutOfRangeIndex != -1) {
-                PythonOps.IndexError("index out of bounds on dimension {0}", firstOutOfRangeIndex + 1);
+                throw PythonOps.IndexError("index out of bounds on dimension {0}", firstOutOfRangeIndex + 1);
             }
 
             return flatIndex;

@@ -8,7 +8,7 @@
 
 import datetime
 import os
-import unittest
+import sys
 
 from iptest import IronPythonTestCase, is_cli, run_test, skipUnlessIronPython
 
@@ -443,6 +443,7 @@ class DatetimeTest(IronPythonTestCase):
         self.assertEqual(x.hour, 1)
         self.assertEqual(x.minute, 46)
         self.assertEqual(x.second, 40)
+        self.assertEqual(datetime.datetime.utcfromtimestamp(0.000123).microsecond, 123)
 
         #combine
         x = datetime.datetime.combine(datetime.date(2005, 3, 22), datetime.time(2,28,3,99))
@@ -985,7 +986,10 @@ class DatetimeTest(IronPythonTestCase):
         #bool
         self.assertTrue(datetime.time(0, 0, 0, 1))
         #CodePlex Work Item 5139
-        self.assertTrue(not (datetime.time(0, 0, 0, 0)))
+        if sys.version_info >= (3, 5):
+            self.assertFalse(not (datetime.time(0, 0, 0, 0))) # __bool__ removed in 3.5
+        else:
+            self.assertTrue(not (datetime.time(0, 0, 0, 0)))
 
         #replace
         x = datetime.time(1, 2, 33, 444)

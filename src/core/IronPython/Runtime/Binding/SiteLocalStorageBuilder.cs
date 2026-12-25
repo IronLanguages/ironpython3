@@ -2,20 +2,23 @@
 // The .NET Foundation licenses this file to you under the Apache 2.0 License.
 // See the LICENSE file in the project root for more information.
 
-using System.Linq.Expressions;
+#nullable enable
 
 using System;
-using System.Collections.Generic;
-using System.Dynamic;
+using System.Diagnostics;
+using System.Linq.Expressions;
 using System.Reflection;
-using AstUtils = Microsoft.Scripting.Ast.Utils;
+
 using Microsoft.Scripting.Actions.Calls;
-using Microsoft.Scripting.Utils;
+
+using AstUtils = Microsoft.Scripting.Ast.Utils;
 
 namespace IronPython.Runtime.Binding {
     public sealed class SiteLocalStorageBuilder : ArgBuilder {
-        public SiteLocalStorageBuilder(ParameterInfo info) 
-            : base(info) {
+        public SiteLocalStorageBuilder(ParameterInfo info)
+            : base(info)
+        {
+            Debug.Assert(info != null);
         }
 
         public override int Priority {
@@ -27,7 +30,7 @@ namespace IronPython.Runtime.Binding {
         }
 
         protected override Expression ToExpression(OverloadResolver resolver, RestrictedArguments args, bool[] hasBeenUsed) {
-            return AstUtils.Constant(Activator.CreateInstance(ParameterInfo.ParameterType));
+            return AstUtils.Constant(Activator.CreateInstance(ParameterInfo!.ParameterType)); // the constructor requires a non-null ParameterInfo
         }
     }
 }

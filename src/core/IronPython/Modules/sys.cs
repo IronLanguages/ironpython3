@@ -119,7 +119,7 @@ Handle an exception by displaying it with a traceback on sys.stderr._")]
             throw PythonOps.NotImplementedError("IronPython does not support sys.setcheckinterval");
         }
 
-        // warnoptions is set by PythonContext and updated on each reload        
+        // warnoptions is set by PythonContext and updated on each reload
 
         public static PythonTuple exc_info(CodeContext/*!*/ context) {
             return PythonOps.GetExceptionInfo(context);
@@ -194,10 +194,11 @@ Handle an exception by displaying it with a traceback on sys.stderr._")]
                             Builtin.globals(elem.Context),
                             Builtin.locals(elem.Context),
                             elem.Code,
-                            cur
+                            cur,
+                            elem.LineNumberHolder
                         );
 
-                        stack[i] = new FunctionStack(elem.Context, elem.Code, cur);
+                        stack[i] = elem.WithFrame(cur);
                     }
                 }
                 return cur;
@@ -214,7 +215,7 @@ Handle an exception by displaying it with a traceback on sys.stderr._")]
         public static PythonTuple getwindowsversion()
             => windows_version.GetWindowsVersion();
 
-        [PythonType("sys.getwindowsversion"), SupportedOSPlatform("windows"), PythonHidden]
+        [PythonType("getwindowsversion"), SupportedOSPlatform("windows"), PythonHidden]
         public sealed class windows_version : PythonTuple {
             internal static windows_version GetWindowsVersion() {
                 unsafe {
@@ -294,7 +295,7 @@ Handle an exception by displaying it with a traceback on sys.stderr._")]
 
 #if PROFILE_SUPPORT
         // not enabled because we don't yet support tracing built-in functions.  Doing so is a little
-        // difficult because it's hard to flip tracing on/off for them w/o a perf overhead in the 
+        // difficult because it's hard to flip tracing on/off for them w/o a perf overhead in the
         // non-profiling case.
         public static void setprofile(CodeContext/*!*/ context, TracebackDelegate o) {
             PythonContext pyContext = context.LanguageContext;
@@ -489,11 +490,7 @@ Handle an exception by displaying it with a traceback on sys.stderr._")]
             }
         }
 
-#if NETCOREAPP3_1_OR_GREATER
         public static string float_repr_style = "short";
-#else
-        public static string float_repr_style = "legacy";
-#endif
 
         public static floatinfo float_info = new floatinfo(
             Double.MaxValue,    // DBL_MAX
@@ -595,6 +592,65 @@ Handle an exception by displaying it with a traceback on sys.stderr._")]
             }
         }
 
+        [PythonType("version_info"), PythonHidden]
+        public class VersionInfo : PythonTuple {
+            public readonly int major;
+            public readonly int minor;
+            public readonly int micro;
+            public readonly string releaselevel;
+            public readonly int serial;
+
+            private VersionInfo(int major, int minor, int micro, string releaselevel, int serial)
+                : base(new object[] { major, minor, micro, releaselevel, serial }) {
+                this.major = major;
+                this.minor = minor;
+                this.micro = micro;
+                this.releaselevel = releaselevel;
+                this.serial = serial;
+            }
+
+            internal static VersionInfo Instance { get; } = new VersionInfo(CurrentVersion.Major,
+                       CurrentVersion.Minor,
+                       CurrentVersion.Micro,
+                       CurrentVersion.ReleaseLevel,
+                       CurrentVersion.ReleaseSerial);
+
+            public override string __repr__(CodeContext context) {
+                return string.Format("sys.version_info(major={0}, minor={1}, micro={2}, releaselevel='{3}', serial={4})",
+                    major, minor, micro, releaselevel, serial);
+            }
+
+            internal int GetHexVersion() {
+                int hexlevel = 0;
+                switch (releaselevel) {
+                    case "alpha":
+                        hexlevel = 0xA;
+                        break;
+
+                    case "beta":
+                        hexlevel = 0xB;
+                        break;
+
+                    case "candidate":
+                        hexlevel = 0xC;
+                        break;
+
+                    case "final":
+                        hexlevel = 0xF;
+                        break;
+                }
+
+                return (major << 24) |
+                       (minor << 16) |
+                       (micro << 8) |
+                       (hexlevel << 4) |
+                       (serial << 0);
+            }
+
+            internal string GetVersionString()
+                => CurrentVersion.GetVersionString(major, minor, micro, releaselevel, serial);
+        }
+
         [SpecialName]
         public static void PerformModuleReload(PythonContext/*!*/ context, PythonDictionary/*!*/ dict) {
             dict["stdin"] = dict["__stdin__"];
@@ -603,7 +659,7 @@ Handle an exception by displaying it with a traceback on sys.stderr._")]
 
             dict["platform"] = PythonContext.GetPlatform();
 
-            // !!! These fields do need to be reset on "reload(sys)". However, the initial value is specified by the 
+            // !!! These fields do need to be reset on "reload(sys)". However, the initial value is specified by the
             // engine elsewhere. For now, we initialize them just once to some default value
             dict["warnoptions"] = new PythonList(0);
 

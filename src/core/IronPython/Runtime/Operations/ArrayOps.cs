@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 
+using IronPython.Runtime.Exceptions;
 using IronPython.Runtime.Types;
 
 using Microsoft.Scripting.Runtime;
@@ -60,12 +61,12 @@ namespace IronPython.Runtime.Operations {
             if (!PythonOps.TryGetBoundAttr(items, "__len__", out object? lenFunc))
                 throw PythonOps.TypeErrorForBadInstance("expected object with __len__ function, got {0}", items);
 
-            int len = context.LanguageContext.ConvertToInt32(PythonOps.CallWithContext(context, lenFunc));
+            int len = context.LanguageContext.ConvertToInt32(PythonCalls.Call(context, lenFunc));
 
             Array res = @base == 0 ?
                 Array.CreateInstance(type, len) : Array.CreateInstance(type, [len], [@base]);
 
-            IEnumerator ie = PythonOps.GetEnumerator(items);
+            IEnumerator ie = PythonOps.GetEnumerator(context, items);
             int i = @base;
             while (ie.MoveNext()) {
                 res.SetValue(Converter.Convert(ie.Current, type), i++);
@@ -126,13 +127,35 @@ namespace IronPython.Runtime.Operations {
         [return: MaybeNotImplemented]
         public static object __ne__(CodeContext context, object self, object? other) => NotImplementedType.Value;
 
+        // Ordering comparisons are not defined on System.Array, so that the use of <, <=, > and >= results in TypeError.
+        // Without these, the comparison would fall through to IStructuralComparable, which does not work with Python 3 comparers.
+
+        [StaticExtensionMethod]
+        [return: MaybeNotImplemented]
+        public static object __lt__(CodeContext context, object self, object? other) => NotImplementedType.Value;
+
+        [StaticExtensionMethod]
+        [return: MaybeNotImplemented]
+        public static object __le__(CodeContext context, object self, object? other) => NotImplementedType.Value;
+
+        [StaticExtensionMethod]
+        [return: MaybeNotImplemented]
+        public static object __gt__(CodeContext context, object self, object? other) => NotImplementedType.Value;
+
+        [StaticExtensionMethod]
+        [return: MaybeNotImplemented]
+        public static object __ge__(CodeContext context, object self, object? other) => NotImplementedType.Value;
+
         [SpecialName]
-        public static Array Add(Array data1, Array data2) {
+        [Obsolete("The meaning of addition will change in future versions from concatenation to element-wise addition")]
+        public static Array Add(CodeContext context, Array data1, Array data2) {
             if (data1 == null) throw PythonOps.TypeError("expected array for 1st argument, got None");
             if (data2 == null) throw PythonOps.TypeError("expected array for 2nd argument, got None");
 
             if (data1.Rank > 1 || data2.Rank > 1) throw new NotImplementedException("can't add multidimensional arrays");
             if (data1.GetLowerBound(0) != 0 || data2.GetLowerBound(0) != 0) throw new NotImplementedException("can't add non-0-based arrays");
+
+            PythonOps.Warn(context, PythonExceptions.FutureWarning, "The meaning of addition will change in future versions from concatenation to element-wise addition");
 
             Type type1 = data1.GetType();
             Type type2 = data2.GetType();
@@ -148,9 +171,12 @@ namespace IronPython.Runtime.Operations {
         /// Multiply two object[] arrays - slow version, we need to get the type, etc...
         /// </summary>
         [SpecialName]
-        public static Array Multiply(Array data, int count) {
+        [Obsolete("The meaning of multiplication will change in future versions from repetition to element-wise multiplication")]
+        public static Array Multiply(CodeContext context, Array data, int count) {
             if (data.Rank > 1) throw new NotImplementedException("can't multiply multidimensional arrays");
             if (data.GetLowerBound(0) != 0) throw new NotImplementedException("can't multiply non-0-based arrays");
+
+            PythonOps.Warn(context, PythonExceptions.FutureWarning, "The meaning of multiplication will change in future versions from repetition to element-wise multiplication");
 
             Type elemType = data.GetType().GetElementType()!;
             if (count <= 0) return Array.CreateInstance(elemType, 0);

@@ -258,6 +258,28 @@ namespace IronPython.Runtime.Binding {
             );
         }
 
+        public override ErrorInfo/*!*/ MakeInstancePropertyAssignmentFromTypeError(PropertyTracker/*!*/ tracker) {
+            ContractUtils.RequiresNotNull(tracker, nameof(tracker));
+
+            return ErrorInfo.FromException(
+                Ast.Call(
+                    typeof(PythonOps).GetMethod(nameof(PythonOps.InstancePropertyAssignmentFromTypeError)),
+                    AstUtils.Constant(tracker)
+                )
+            );
+        }
+
+        public override ErrorInfo/*!*/ MakeInstanceFieldAssignmentFromTypeError(FieldTracker/*!*/ field) {
+            ContractUtils.RequiresNotNull(field, nameof(field));
+
+            return ErrorInfo.FromException(
+                Ast.Call(
+                    typeof(PythonOps).GetMethod(nameof(PythonOps.InstanceFieldAssignmentFromTypeError)),
+                    AstUtils.Constant(field)
+                )
+            );
+        }
+
         #region .NET member binding
 
         public override string GetTypeName(Type t) {
@@ -760,6 +782,9 @@ namespace IronPython.Runtime.Binding {
             res[typeof(char)] = new Type[] { typeof(CharOps) };
             res[typeof(decimal)] = new Type[] { typeof(DecimalOps) };
             res[typeof(float)] = new Type[] { typeof(SingleOps) };
+#if NET6_0_OR_GREATER
+            res[typeof(Half)] = new Type[] { typeof(HalfOps) };
+#endif
             res[typeof(DateTime)] = new Type[] { typeof(DateTimeOps) };
 
             return res;

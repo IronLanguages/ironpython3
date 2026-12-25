@@ -383,11 +383,11 @@ namespace IronPython.Runtime {
         }
 
         [SpecialName]
-        public virtual object InPlaceAdd(object? other) {
+        public virtual object InPlaceAdd(CodeContext context, object? other) {
             if (ReferenceEquals(this, other)) {
                 InPlaceMultiply(2);
             } else {
-                IEnumerator e = PythonOps.GetEnumerator(other);
+                IEnumerator e = PythonOps.GetEnumerator(context, other);
                 while (e.MoveNext()) {
                     append(e.Current);
                 }
@@ -1302,7 +1302,7 @@ namespace IronPython.Runtime {
             int res;
             CompareUtil.Push(this);
             try {
-                res = ((IStructuralEquatable)new PythonTuple(this)).GetHashCode(comparer);
+                res = ((IStructuralEquatable)PythonTuple.Make(GetObjectArray())).GetHashCode(comparer);
             } finally {
                 CompareUtil.Pop(this);
             }
@@ -1463,7 +1463,7 @@ namespace IronPython.Runtime {
         #endregion
 
         public int __length_hint__()
-            => _list is null ? 0 : _list._size - _index - 1;
+            => _list is null ? 0 : Math.Max(0, _list._size - _index - 1);
     }
 
     [PythonType("list_reverseiterator")]
@@ -1492,7 +1492,7 @@ namespace IronPython.Runtime {
 
         [PythonHidden]
         public bool MoveNext() {
-            if (_list is null || --_index < 0) {
+            if (_list is null || --_index < 0 || _index >= _list._size) {
                 _list = null;
                 return false;
             }
@@ -1526,7 +1526,7 @@ namespace IronPython.Runtime {
         #endregion
 
         public int __length_hint__()
-            => _list is null ? 0 : _index;
+            => _list is null || _index > _list._size ? 0 : _index;
     }
 
     /// <summary>

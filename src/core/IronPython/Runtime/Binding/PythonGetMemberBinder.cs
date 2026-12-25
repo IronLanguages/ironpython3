@@ -73,6 +73,12 @@ namespace IronPython.Runtime.Binding {
             return Fallback(target, cc);
         }
 
+        private T LightBindAndCache<T>(object[] args) where T : class {
+            var rule = this.LightBind<T>(args, Context.Options.CompilationThreshold);
+            CacheTarget(rule);
+            return rule;
+        }
+
         public override T BindDelegate<T>(CallSite<T> site, object[] args) {
             Debug.Assert(args[1].GetType() == typeof(CodeContext));
 
@@ -84,7 +90,7 @@ namespace IronPython.Runtime.Binding {
                 }
 
                 PerfTrack.NoteEvent(PerfTrack.Categories.BindingSlow, "IFastGettable");
-                return base.BindDelegate<T>(site, args);
+                return LightBindAndCache<T>(args);
             }
 
             if (args[0] is IPythonObject pyObj && !(args[0] is IProxyObject)) {
@@ -98,7 +104,7 @@ namespace IronPython.Runtime.Binding {
                 }
 
                 PerfTrack.NoteEvent(PerfTrack.Categories.BindingSlow, "IPythonObject Get");
-                return base.BindDelegate<T>(site, args);
+                return LightBindAndCache<T>(args);
             }
 
             if (args[0] != null) {
@@ -119,6 +125,8 @@ namespace IronPython.Runtime.Binding {
                             break;
                         case "__file__":
                             return (T)(object)new Func<CallSite, object, CodeContext, object>(new NamespaceTrackerDelegate(_name).GetFile);
+                        case "__path__":
+                            return (T)(object)new Func<CallSite, object, CodeContext, object>(new NamespaceTrackerDelegate(_name).GetPath);
                         case "__dict__":
                             return (T)(object)new Func<CallSite, object, CodeContext, object>(new NamespaceTrackerDelegate(_name).GetDict);
                         case "__name__":
@@ -153,11 +161,11 @@ namespace IronPython.Runtime.Binding {
                 if (res != null) {
                     return (T)(object)res;
                 }
-                return base.BindDelegate<T>(site, args);
+                return LightBindAndCache<T>(args);
             }
 
             PerfTrack.NoteEvent(PerfTrack.Categories.BindingSlow, "GetNoFast " + IsNoThrow + " " + CompilerHelpers.GetType(args[0]));
-            return this.LightBind<T>(args, Context.Options.CompilationThreshold);
+            return LightBindAndCache<T>(args);
         }
 
         private class FastErrorGet<TSelfType> : FastGetBase {
@@ -611,6 +619,14 @@ namespace IronPython.Runtime.Binding {
             public object GetFile(CallSite site, object self, CodeContext context) {
                 if (self != null && self.GetType() == typeof(NamespaceTracker)) {
                     return NamespaceTrackerOps.Get__file__((NamespaceTracker)self);
+                }
+
+                return Update(site, self, context);
+            }
+
+            public object GetPath(CallSite site, object self, CodeContext context) {
+                if (self != null && self.GetType() == typeof(NamespaceTracker)) {
+                    return NamespaceTrackerOps.Get__path__((NamespaceTracker)self);
                 }
 
                 return Update(site, self, context);

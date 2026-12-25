@@ -192,8 +192,7 @@ class IronPythonTestCase(unittest.TestCase, FileUtil, ProcessUtil):
 
 def run_test(name):
     if name == '__main__':
-        from test import support
-        support.run_unittest(name)
+        unittest.main(verbosity=2)
 
 def _flatten_suite(suite):
     tests = []
@@ -234,8 +233,8 @@ def generate_suite(tests, failing_tests, skip_tests=[]):
 #     if not rowan_root:
 #         rowan_root = sys.prefix
 #         if is_cli:
-#             if System.IO.Directory.Exists(path_combine(rowan_root, '../../Src')):
-#                 basePyDir = '../../Src'
+#             if System.IO.Directory.Exists(path_combine(rowan_root, '../../src')):
+#                 basePyDir = '../../src'
 
 #     # get some directories and files
 #     ip_root             = path_combine(rowan_root, basePyDir)

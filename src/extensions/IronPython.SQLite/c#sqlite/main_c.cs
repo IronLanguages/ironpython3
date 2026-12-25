@@ -2872,7 +2872,7 @@ return SQLITE_OK;
 **
 ******* THIS IS AN EXPERIMENTAL API AND IS SUBJECT TO CHANGE ******
 */
-    static u8 sqlite3_get_autocommit( sqlite3 db )
+    static public u8 sqlite3_get_autocommit( sqlite3 db )
     {
       return db.autoCommit;
     }

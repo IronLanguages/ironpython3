@@ -49,11 +49,23 @@ namespace IronPython.Compiler.Ast {
 
         public override string Name => _name;
 
+        /// <summary>
+        /// The name of the variable the class is bound to. It differs from <see cref="Name"/>
+        /// if the name is private and gets mangled because it is defined in a class.
+        /// </summary>
+        internal string BindingName {
+            get => _bindingName ?? Name;
+            set => _bindingName = value;
+        }
+        private string? _bindingName;
+
         public IReadOnlyList<Expression> Bases => _bases;
 
         public IReadOnlyList<Keyword> Keywords => _keywords;
 
         public Statement Body { get; set; }
+
+        internal override bool HasLineNumber => Body.CanThrow;
 
         public IList<Expression>? Decorators { get; internal set; }
 
@@ -292,7 +304,8 @@ namespace IronPython.Compiler.Ast {
             // __module__ = __name__
             MSAst.Expression modStmt = SetLocalName("__module__", AstUtils.Convert(GetVariableExpression(ModuleNameVariable!), typeof(object)));
 
-            // TODO: set __qualname__
+            // __qualname__ = "..."
+            MSAst.Expression qualnameStmt = SetLocalName("__qualname__", Ast.Constant(QualifiedName, typeof(string)));
 
             // __doc__ = """..."""
             MSAst.Expression? docStmt = null;
@@ -306,7 +319,7 @@ namespace IronPython.Compiler.Ast {
             if (Body.CanThrow && GlobalParent.PyContext.PythonOptions.Frames) {
                 // FuncCodeExpr is set by Reduce() before class body lambda is generated.
                 Assert.NotNull(FuncCodeExpr);
-                bodyStmt = AddFrame(LocalContext, FuncCodeExpr!, bodyStmt);
+                bodyStmt = AddFrame(LocalContext, FuncCodeExpr!, bodyStmt, publishLineNumber: HasLineNumber);
                 locals.Add(FunctionStackVariable);
             }
 
@@ -321,7 +334,7 @@ namespace IronPython.Compiler.Ast {
                 Ast.Block(
                     Ast.Block(init),
                     modStmt,
-                    // __qualname__
+                    qualnameStmt,
                     docStmt is not null ? docStmt : AstUtils.Empty(),
                     bodyStmt,
                     assignClassCellStmt is not null ? assignClassCellStmt : AstUtils.Empty(),
@@ -407,10 +420,10 @@ namespace IronPython.Compiler.Ast {
 
                 var finder = new SelfNameFinder(function, parameters[0]);
                 function.Body.Walk(finder);
-                return ArrayUtils.ToArray(finder._names.Keys);
+                return [..finder._names];
             }
 
-            private readonly Dictionary<string, bool> _names = new Dictionary<string, bool>(StringComparer.Ordinal);
+            private readonly HashSet<string> _names = new(StringComparer.Ordinal);
 
             private bool IsSelfReference(Expression expr) {
                 return expr is NameExpression ne
@@ -426,7 +439,7 @@ namespace IronPython.Compiler.Ast {
                 foreach (Expression lhs in node.Left) {
                     if (lhs is MemberExpression me) {
                         if (IsSelfReference(me.Target)) {
-                            _names[me.Name] = true;
+                            _names.Add(me.Name);
                         }
                     }
                 }

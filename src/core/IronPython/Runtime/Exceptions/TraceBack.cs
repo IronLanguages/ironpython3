@@ -90,19 +90,26 @@ namespace IronPython.Runtime.Exceptions {
         private readonly CodeContext/*!*/ _context;
         private readonly TraceBackFrame _back;
 
+        // The holder through which the code of the frame publishes its current line, see FunctionStack.LineNumberHolder.
+        private readonly LineNumberHolder _lineNumberHolder;
+
         internal TraceBackFrame(CodeContext/*!*/ context, PythonDictionary globals, object locals, FunctionCode code) {
             _globals = globals;
             _locals = locals;
             _code = code;
             _context = context;
+            _lineNo = 1;
         }
 
-        internal TraceBackFrame(CodeContext/*!*/ context, PythonDictionary globals, object locals, FunctionCode code, TraceBackFrame back) {
+        /// <param name="lineNumberHolder">The <see cref="FunctionStack.LineNumberHolder"/> of the entry of the frame, if any.</param>
+        internal TraceBackFrame(CodeContext/*!*/ context, PythonDictionary globals, object locals, FunctionCode code, TraceBackFrame back, LineNumberHolder lineNumberHolder = default) {
             _globals = globals;
             _locals = locals;
             _code = code;
             _context = context;
             _back = back;
+            _lineNo = 1;
+            _lineNumberHolder = lineNumberHolder;
         }
 
         internal TraceBackFrame(PythonTracebackListener traceAdapter, FunctionCode code, TraceBackFrame back, PythonDebuggingPayload debugProperties, Func<IDictionary<object, object>> scopeCallback) {
@@ -142,6 +149,8 @@ namespace IronPython.Runtime.Exceptions {
                 return _context;
             }
         }
+
+        internal LineNumberHolder LineNumberHolder => _lineNumberHolder;
 
         internal TracebackDelegate TraceDelegate {
             get {
@@ -188,7 +197,9 @@ namespace IronPython.Runtime.Exceptions {
 
         public object f_builtins {
             get {
-                return _context.LanguageContext.BuiltinModuleDict;
+                // a frame created by the trace listener has no context of its own, but the listener knows the language context
+                PythonContext context = _context?.LanguageContext ?? _traceAdapter.PythonContext;
+                return context.BuiltinModuleDict;
             }
         }
 
@@ -203,7 +214,7 @@ namespace IronPython.Runtime.Exceptions {
                 if (_traceAdapter != null) {
                     return _lineNo;
                 } else {
-                    return 1;
+                    return GetLineNumber();
                 }
             }
             set {
@@ -215,13 +226,61 @@ namespace IronPython.Runtime.Exceptions {
             }
         }
 
+        /// <summary>
+        ///   Gets the current line of a frame that isn't traced.
+        /// </summary>
+        /// <remarks>
+        ///   Code that publishes its line through a holder on the heap has its line read from there, on any thread, also after the code
+        ///   finished. While the code of the frame runs, other compiled code publishes its line through the frame stack entry, which is
+        ///   read only on the thread of the entry. Otherwise, the frame reports the line saved by <see cref="SaveLineNumber"/>, or 1 if no
+        ///   line is known.
+        /// </remarks>
+        private unsafe int GetLineNumber() {
+            if (!_lineNumberHolder.IsEmpty) {
+                return _lineNumberHolder.GetLineNumber();
+            }
+
+            List<FunctionStack> stack = PythonOps.GetFunctionStackNoCreate();
+            if (stack != null) {
+                for (int i = stack.Count - 1; i >= 0; i--) {
+                    FunctionStack entry = stack[i];
+                    if (entry.Frame == this) {
+                        if (entry.LineNumberPtr != 0) {
+                            return *(int*)entry.LineNumberPtr;
+                        }
+                        break;
+                    }
+                }
+            }
+            return _lineNo;
+        }
+
+        /// <summary>
+        ///   Saves the current line that the code of this frame publishes at <paramref name="lineNumberPtr"/>, the
+        ///   <see cref="FunctionStack.LineNumberPtr"/> of its entry, if any, so that the frame still reports it after the entry is removed
+        ///   from the frame stack.
+        /// </summary>
+        internal unsafe void SaveLineNumber(nint lineNumberPtr) {
+            if (lineNumberPtr != 0) {
+                _lineNo = *(int*)lineNumberPtr;
+            }
+        }
+
         private void SetLineNumber(int newLineNum) {
-            var pyThread = PythonOps.GetFunctionStackNoCreate();
-            if (_traceAdapter == null || !IsTopMostFrame(pyThread)) {
-                throw PythonOps.ValueError("f_lineno can only be set by a trace function on the topmost frame");
+            if (_traceAdapter == null || PythonTracebackListener.CurrentTraceFrame != this) {
+                throw PythonOps.ValueError("f_lineno can only be set by a trace function on the frame of the current event, other than a 'return' event");
             }
 
             FunctionCode funcCode = _debugProperties.Code;
+#if FEATURE_NET_ASYNC
+            // The body of an async function or async generator can only jump in a 'line' event, where it is suspended at a line, as in
+            // CPython 3.11. Later versions jump in more events, which IronPython refuses: 3.12 in the 'call' event of a resumption, and
+            // 3.13 in the 'return' event of a suspension.
+            if ((funcCode.Flags & FunctionAttributes.Coroutine) != 0 &&
+                PythonTracebackListener.CurrentTraceEvent != Microsoft.Scripting.Debugging.TraceEventKind.TracePoint) {
+                throw PythonOps.ValueError("can only jump from a 'line' trace event");
+            }
+#endif
             Dictionary<int, Dictionary<int, bool>> loopAndFinallyLocations = _debugProperties.LoopAndFinallyLocations;
             Dictionary<int, bool> handlerLocations = _debugProperties.HandlerLocations;
 
@@ -279,17 +338,13 @@ namespace IronPython.Runtime.Exceptions {
             throw PythonOps.ValueError("line {0} is invalid jump location ({1} - {2} are valid)", originalNewLine, funcCode.Span.Start.Line, funcCode.Span.End.Line);
         }
 
-        private bool IsTopMostFrame(List<FunctionStack> pyThread) {
-            return pyThread != null && pyThread.Count != 0 && pyThread[pyThread.Count - 1].Frame == this;
-        }
-
         private static Exception BadForOrFinallyJump(int newLineNum, Dictionary<int, bool> jumpIntoLoopIds) {
             foreach (bool isFinally in jumpIntoLoopIds.Values) {
                 if (isFinally) {
-                    return PythonOps.ValueError("can't jump into 'finally block'", newLineNum);
+                    return PythonOps.ValueError("can't jump into 'finally block'");
                 }
             }
-            return PythonOps.ValueError("can't jump into 'for loop'", newLineNum);
+            return PythonOps.ValueError("can't jump into 'for loop'");
         }
     }
 

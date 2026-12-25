@@ -82,6 +82,7 @@ def gen_python_name_binder(cw):
                   "AssignmentStatement",
                   "RaiseStatement",
                   "ForStatement",
+                  "AsyncForStatement",
                   "WhileStatement",
                   "BreakStatement",
                   "ContinueStatement",
@@ -90,12 +91,15 @@ def gen_python_name_binder(cw):
                   "FromImportStatement",
                   "GlobalStatement",
                   "NameExpression",
+                  "NamedExpression",
                   "PythonAst",
                   "ImportStatement",
                   "TryStatement",
                   "ComprehensionFor",
                   "CallExpression",
-                  "NonlocalStatement"
+                  "NonlocalStatement",
+                  "YieldExpression",
+                  "YieldFromExpression",
                   ]
     nodes = get_python_nodes()
     nodes.sort()

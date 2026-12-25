@@ -316,8 +316,38 @@ namespace IronPython.Compiler.Ast {
         /// <summary>
         /// Creates a method frame for tracking purposes and enforces recursion
         /// </summary>
-        internal static MSAst.Expression AddFrame(MSAst.Expression localContext, MSAst.Expression codeObject, MSAst.Expression body)
-            => new FramedCodeExpression(localContext, codeObject, body);
+        /// <param name="publishLineNumber">
+        ///   Whether the code publishes its current line through the frame. It requires <see cref="LineNumberExpression"/> to be
+        ///   declared around the frame, so pass <see cref="ScopeStatement.HasLineNumber"/> of the code.
+        /// </param>
+        internal static MSAst.Expression AddFrame(MSAst.Expression localContext, MSAst.Expression codeObject, MSAst.Expression body, bool publishLineNumber)
+            => new FramedCodeExpression(localContext, codeObject, body, inGenerator: false, publishLineNumber);
+
+        /// <summary>
+        ///   Creates a method frame for the body of a generator, which hands the frame over to its <see cref="PythonGenerator"/>.
+        /// </summary>
+        /// <remarks>
+        ///   A generator body can suspend and resume on another thread, so it cannot pop its frame itself: it would pop it from the thread
+        ///   it started on. The generator removes the frame from the current thread at each suspension, adds it back at each resumption,
+        ///   and removes it when the body finishes.
+        /// </remarks>
+        /// <param name="publishLineNumber">See <see cref="AddFrame"/>.</param>
+        internal static MSAst.Expression AddGeneratorFrame(MSAst.Expression localContext, MSAst.Expression codeObject, MSAst.Expression body, bool publishLineNumber)
+            => new FramedCodeExpression(localContext, codeObject, body, inGenerator: true, publishLineNumber);
+
+#if FEATURE_NET_ASYNC
+        /// <summary>
+        ///   Creates a method frame for the body of an async function or async generator, which hands the frame over to
+        ///   <paramref name="asyncFrame"/>, an <see cref="AsyncBodyFrame"/>.
+        /// </summary>
+        /// <remarks>
+        ///   Like a generator body, an async body can suspend and resume on another thread, so it cannot pop its frame itself.
+        ///   The <see cref="AsyncBodyFrame"/>, the observer of the body's driver, moves the frame along with the body.
+        /// </remarks>
+        /// <param name="publishLineNumber">See <see cref="AddFrame"/>.</param>
+        internal static MSAst.Expression AddAsyncFrame(MSAst.Expression localContext, MSAst.Expression asyncFrame, MSAst.Expression codeObject, MSAst.Expression body, bool publishLineNumber)
+            => new FramedCodeExpression(localContext, codeObject, body, inGenerator: false, publishLineNumber, asyncFrame);
+#endif
 
         /// <summary>
         /// Removes the frames from generated code for when we're compiling the tracing delegate
@@ -335,12 +365,37 @@ namespace IronPython.Compiler.Ast {
             }
         }
 
-        private sealed class FramedCodeExpression : MSAst.Expression {
+        /// <remarks>
+        ///   <para>The code publishes its current line through its frame stack entry. Compiled code that can't suspend publishes a pointer to
+        ///   <see cref="LineNumberExpression"/>, which is a local of the compiled method. Interpreted code that can't suspend publishes its
+        ///   interpreted frame, which knows the statement it is running (see <see cref="InterpretedPushFrameExpression"/>), since the
+        ///   interpreter keeps its locals in the interpreted frame and passes a reference to a copy of the variable.</para>
+        ///
+        ///   <para>Other code publishes the <see cref="System.Runtime.CompilerServices.IRuntimeVariables"/> of the variable, which reads the
+        ///   variable where the code keeps it: the bodies of generators and async functions, since their variables outlive each suspension,
+        ///   in the tuple of a generator (see <see cref="GeneratorRewriter"/>) or in the closure of an async body, and compiled code where
+        ///   dynamic code isn't supported, in a box.</para>
+        /// </remarks>
+        private sealed class FramedCodeExpression : MSAst.Expression, IInstructionProvider {
             private readonly MSAst.Expression _localContext, _codeObject;
+            private readonly bool _inGenerator, _publishLineNumber;
 
-            public FramedCodeExpression(MSAst.Expression localContext, MSAst.Expression codeObject, MSAst.Expression body) {
+            // For an async body: the AsyncBodyFrame the body hands its frame over to.
+            private readonly MSAst.Expression? _asyncFrame;
+
+            // Where dynamic code isn't supported, LambdaExpression.Compile interprets the lambda, so its locals aren't on the stack.
+#if NET
+            private static bool CompiledLocalsOnStack => System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported;
+#else
+            private static bool CompiledLocalsOnStack => true;
+#endif
+
+            public FramedCodeExpression(MSAst.Expression localContext, MSAst.Expression codeObject, MSAst.Expression body, bool inGenerator, bool publishLineNumber, MSAst.Expression? asyncFrame = null) {
                 _localContext = localContext;
                 _codeObject = codeObject;
+                _inGenerator = inGenerator;
+                _publishLineNumber = publishLineNumber;
+                _asyncFrame = asyncFrame;
                 Body = body;
             }
 
@@ -348,30 +403,122 @@ namespace IronPython.Compiler.Ast {
 
             public MSAst.Expression Body { get; }
 
-            public override MSAst.Expression Reduce() {
+            // How code that can't suspend publishes its line, see PushFrame
+            private enum LineNumberSource {
+                LocalOnStack,
+                RuntimeVariables,
+                InterpretedFrame,
+            }
+
+            public override MSAst.Expression Reduce()
+                => Reduce(CompiledLocalsOnStack ? LineNumberSource.LocalOnStack : LineNumberSource.RuntimeVariables);
+
+            void IInstructionProvider.AddInstructions(LightCompiler compiler) => compiler.Compile(Reduce(LineNumberSource.InterpretedFrame));
+
+            private MSAst.Expression Reduce(LineNumberSource lineNumberSource) {
+                if (_inGenerator) {
+                    return Ast.Block(
+                        Ast.Call(
+                            AstMethods.PushGeneratorFrame,
+                            _localContext,
+                            GeneratorRewriter._generatorParam,
+                            _codeObject,
+                            LineNumberHolder()
+                        ),
+                        Body
+                    );
+                }
+
+#if FEATURE_NET_ASYNC
+                if (_asyncFrame is not null) {
+                    return Ast.Block(
+                        Ast.Call(
+                            AstMethods.PushAsyncFrame,
+                            _localContext,
+                            _asyncFrame,
+                            _codeObject,
+                            LineNumberHolder()
+                        ),
+                        Body
+                    );
+                }
+#endif
+
+#if DEBUG
+                // Debug builds check that the entry removed is the one pushed here. The check compares the code object pushed, since the
+                // function's __code__ can be reassigned while it runs. Release builds remove the top entry without checking.
+                var code = Ast.Variable(typeof(FunctionCode), "$frameCode");
+                return Ast.Block(
+                    new[] { code },
+                    AstUtils.Try(
+                        Ast.Assign(
+                            FunctionStackVariable,
+                            PushFrame(Ast.Assign(code, _codeObject), lineNumberSource)
+                        ),
+                        Body
+                    ).Finally(
+                        Ast.Call(
+                            AstMethods.PopFrame,
+                            _localContext,
+                            code,
+                            FunctionStackVariable
+                        )
+                    )
+                );
+#else
                 return AstUtils.Try(
                     Ast.Assign(
                         FunctionStackVariable,
-                        Ast.Call(
-                            AstMethods.PushFrame,
-                            _localContext,
-                            _codeObject
-                        )
+                        PushFrame(_codeObject, lineNumberSource)
                     ),
                     Body
                 ).Finally(
                     Ast.Call(
-                        FunctionStackVariable,
-                        typeof(List<FunctionStack>).GetMethod(nameof(List<FunctionStack>.RemoveAt))!,
-                        Ast.Add(
-                            Ast.Property(
-                                FunctionStackVariable,
-                                "Count"
-                            ),
-                            Ast.Constant(-1)
-                        )
+                        AstMethods.PopFrame,
+                        FunctionStackVariable
                     )
                 );
+#endif
+            }
+
+            private MSAst.Expression PushFrame(MSAst.Expression codeObject, LineNumberSource lineNumberSource) {
+                if (!_publishLineNumber) {
+                    return Ast.Call(
+                        AstMethods.PushFrame,
+                        _localContext,
+                        codeObject
+                    );
+                }
+
+                switch (lineNumberSource) {
+                    case LineNumberSource.LocalOnStack:
+                        return Ast.Call(
+                            AstMethods.PushFrameWithLineNumber,
+                            _localContext,
+                            codeObject,
+                            LineNumberExpression
+                        );
+
+                    case LineNumberSource.InterpretedFrame:
+                        return new InterpretedPushFrameExpression(_localContext, codeObject);
+
+                    default:
+                        return Ast.Call(
+                            AstMethods.PushFrameWithLineNumberHolder,
+                            _localContext,
+                            codeObject,
+                            LineNumberHolder()
+                        );
+                }
+            }
+
+            // The holder of the variable of the current line, which makes an interpreter keep the variable in a box.
+            private MSAst.Expression LineNumberHolder() {
+                if (_publishLineNumber) {
+                    return Ast.RuntimeVariables(LineNumberExpression);
+                }
+
+                return AstUtils.Constant(null, typeof(System.Runtime.CompilerServices.IRuntimeVariables));
             }
 
             public override Type Type => Body.Type;
@@ -382,12 +529,97 @@ namespace IronPython.Compiler.Ast {
                 var localContext = visitor.Visit(_localContext);
                 var codeObject = visitor.Visit(_codeObject);
                 var body = visitor.Visit(Body);
+                var asyncFrame = visitor.Visit(_asyncFrame);
 
-                if (localContext != _localContext || _codeObject != codeObject || body != Body) {
-                    return new FramedCodeExpression(localContext, codeObject, body);
+                if (localContext != _localContext || _codeObject != codeObject || body != Body || asyncFrame != _asyncFrame) {
+                    return new FramedCodeExpression(localContext, codeObject, body, _inGenerator, _publishLineNumber, asyncFrame);
                 }
 
                 return this;
+            }
+        }
+
+        /// <summary>
+        ///   Pushes the frame of interpreted code that can't suspend, which publishes its current line through its interpreted frame (see
+        ///   <see cref="PythonOps.PushFrame(CodeContext, FunctionCode, InterpretedFrame, int)"/>). The type of the expression is the frame stack.
+        /// </summary>
+        /// <remarks>
+        ///   The interpreted frame gives the line of the statement it is running from its debug info, so the code doesn't store anything more
+        ///   for the line, and <see cref="LineNumberExpression"/> stays an ordinary local of the interpreter. Only the interpreter can push the
+        ///   frame this way; anything else that reduces the expression gets a push with the runtime variables of the variable instead.
+        /// </remarks>
+        private sealed class InterpretedPushFrameExpression : MSAst.Expression, IInstructionProvider {
+            private readonly MSAst.Expression _localContext, _codeObject;
+
+            public InterpretedPushFrameExpression(MSAst.Expression localContext, MSAst.Expression codeObject) {
+                _localContext = localContext;
+                _codeObject = codeObject;
+            }
+
+            public override ExpressionType NodeType => ExpressionType.Extension;
+
+            public override Type Type => typeof(List<FunctionStack>);
+
+            public override bool CanReduce => true;
+
+            public override MSAst.Expression Reduce()
+                => Ast.Call(
+                    AstMethods.PushFrameWithLineNumberHolder,
+                    _localContext,
+                    _codeObject,
+                    Ast.RuntimeVariables(LineNumberExpression)
+                );
+
+            void IInstructionProvider.AddInstructions(LightCompiler compiler) {
+                int lineNumberIndex = compiler.Locals.GetLocalIndex(LineNumberExpression);
+                if (lineNumberIndex < 0) {
+                    // the variable isn't a local of the lambda, see ScopeStatement.HasLineNumber
+                    Debug.Fail("the variable of the line should be declared around the frame");
+                    compiler.Compile(Reduce());
+                    return;
+                }
+
+                compiler.Compile(_localContext);
+                compiler.Compile(_codeObject);
+                compiler.Instructions.Emit(new PushInterpretedFrameInstruction(lineNumberIndex));
+            }
+
+            protected override MSAst.Expression VisitChildren(ExpressionVisitor visitor) {
+                var localContext = visitor.Visit(_localContext);
+                var codeObject = visitor.Visit(_codeObject);
+
+                if (localContext != _localContext || codeObject != _codeObject) {
+                    return new InterpretedPushFrameExpression(localContext, codeObject);
+                }
+
+                return this;
+            }
+        }
+
+        private sealed class PushInterpretedFrameInstruction : Instruction {
+            private readonly int _lineNumberIndex;
+
+            public PushInterpretedFrameInstruction(int lineNumberIndex) {
+                _lineNumberIndex = lineNumberIndex;
+            }
+
+            public override int ConsumedStack => 2;
+
+            public override int ProducedStack => 1;
+
+            public override int Run(InterpretedFrame frame) {
+                var code = (FunctionCode)frame.Pop()!;
+                var context = (CodeContext)frame.Pop()!;
+
+                // The frame gives the line from its debug info. The code of a function or module always has some, at least its entry
+                // sequence point, unless it is compiled for tracing, since the debug transform replaces them. Traced code must not publish
+                // its frame, since the line variable it falls back to is stale in the loops the interpreter compiles: RemoveFrame takes the
+                // frame out of it. A class body has no entry sequence point, and none at all if it only defines methods.
+                Debug.Assert(code.PythonCode is ClassDefinition || frame.GetDebugInfo(int.MaxValue) is not null,
+                    "the code of a function or module that publishes its interpreted frame should have sequence points");
+
+                frame.Push(PythonOps.PushFrame(context, code, frame, _lineNumberIndex));
+                return 1;
             }
         }
 

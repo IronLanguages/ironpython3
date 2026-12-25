@@ -504,7 +504,7 @@ namespace IronPython.Runtime.Operations {
         [SpecialName]
         public static object Power(BigInteger x, int y, BigInteger z) {
             if (y < 0) {
-                throw PythonOps.TypeError("power", y, "power must be >= 0");
+                throw PythonOps.ValueError("power must be >= 0");
             }
             if (z == BigInteger.Zero) {
                 throw PythonOps.ZeroDivisionError();
@@ -523,7 +523,7 @@ namespace IronPython.Runtime.Operations {
         [SpecialName]
         public static object Power(BigInteger x, BigInteger y, BigInteger z) {
             if (y < BigInteger.Zero) {
-                throw PythonOps.TypeError("power", y, "power must be >= 0");
+                throw PythonOps.ValueError("power must be >= 0");
             }
             if (z == BigInteger.Zero) {
                 throw PythonOps.ZeroDivisionError();
@@ -798,7 +798,7 @@ namespace IronPython.Runtime.Operations {
                 case 'F':
                 case 'g':
                 case 'G':
-                    digits = DoubleOps.DoubleToFormatString(context, ToDouble(val), spec);
+                    digits = DoubleOps.DoubleToFormatString(context, ToDouble(self), spec);
                     break;
                 case 'X':
                     if (spec.Precision != null) {

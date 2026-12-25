@@ -22,6 +22,7 @@ using IronPython.Runtime.Operations;
 using IronPython.Runtime.Types;
 
 using Microsoft.Scripting;
+using Microsoft.Scripting.Runtime;
 
 [assembly: PythonModule("time", typeof(IronPython.Modules.PythonTime))]
 namespace IronPython.Modules {
@@ -37,9 +38,11 @@ namespace IronPython.Modules {
         private const int IsDaylightSavingsIndex = 8;
         private const int MaxIndex = 9;
 
-        private const double epochDifferenceDouble = 62135596800.0; // Difference between CLS epoch and UNIX epoch, == System.DateTime(1970, 1, 1, 0, 0, 0, System.DateTimeKind.Utc).Ticks / TimeSpan.TicksPerSecond
-        private const long epochDifferenceLong = 62135596800;
+        private const long epochDifferenceLong = 62135596800; // Difference between CLS epoch and UNIX epoch, == System.DateTime(1970, 1, 1, 0, 0, 0, System.DateTimeKind.Utc).Ticks / TimeSpan.TicksPerSecond
+        private const long epochTicks = epochDifferenceLong * TimeSpan.TicksPerSecond;
         private const double ticksPerSecond = (double)TimeSpan.TicksPerSecond;
+        private const double minTimestamp = -epochDifferenceLong; // 0001-01-01T00:00:00Z
+        private const double maxTimestamp = 253402300800 - epochDifferenceLong; // 10000-01-01T00:00:00Z
 
         public static readonly int altzone;
         public static readonly int daylight;
@@ -67,26 +70,56 @@ namespace IronPython.Modules {
             altzone = timezone;
             if (TimeZoneInfo.Local.SupportsDaylightSavingTime) {
                 var now = DateTime.Now;
-                var rule = TimeZoneInfo.Local.GetAdjustmentRules().Where(x => x.DateStart <= now && x.DateEnd >= now).FirstOrDefault();
+                var rule = TimeZoneInfo.Local.GetAdjustmentRules().FirstOrDefault(x => x.DateStart <= now && x.DateEnd >= now);
                 if (rule != null) {
                     altzone = timezone + ((int)-rule.DaylightDelta.TotalSeconds);
                 }
             }
         }
 
-        internal static long TimestampToTicks(double seconds) {
+        internal static double GetTimestamp(object? obj) {
+            double seconds;
+            if (obj is int i) {
+                return i;
+            } else if (obj is double d) {
+                seconds = d;
+            } else if (obj is Extensible<double> ed) {
+                seconds = ed.Value;
+            } else if (PythonOps.TryToIndex(obj, out BigInteger index)) {
+                if (index < long.MinValue || index > long.MaxValue) throw PythonOps.OverflowError("timestamp out of range for platform time_t");
+                // values near long.MaxValue round up to 2**63, which is fine since they are outside the DateTime range anyway
+                return (double)index;
+            } else {
+                throw PythonOps.TypeError("'{0}' object cannot be interpreted as an integer", PythonOps.GetPythonTypeName(obj));
+            }
+
+            if (double.IsNaN(seconds)) throw PythonOps.ValueError("Invalid value NaN (not a number)");
+            if (!(seconds >= long.MinValue && seconds < long.MaxValue)) throw PythonOps.OverflowError("timestamp out of range for platform time_t");
+            return seconds;
+        }
+
+        internal static long TimestampToTicks(object? obj)
+            => TryTimestampToTicks(GetTimestamp(obj), out long ticks) ? ticks : throw PythonOps.OSError(PythonErrno.EINVAL, "Invalid argument");
+
+        internal static bool TryTimestampToTicks(double seconds, out long ticks) {
+            if (!(seconds >= minTimestamp && seconds < maxTimestamp)) {
+                ticks = 0;
+                return false;
+            }
+
             // If everything is converted in one shot, the rounding error surface at
             // microsecond level.
             // e.g: 5399410716.777882 --> 2141-02-06 05:18:36.777881
             //      1399410716.123    --> 2014-05-06 23:11:56.122995
-            // To work around it, second and microseconds are converted
-            // separately
-            return (((long)seconds) + epochDifferenceLong) * TimeSpan.TicksPerSecond + // seconds
-                   (long)(Math.Round(seconds % 1, 6) * TimeSpan.TicksPerSecond); // micro seconds
+            // To work around it, second and microseconds are converted separately
+            ticks = (((long)seconds) + epochDifferenceLong) * TimeSpan.TicksPerSecond + // seconds
+                    (long)(Math.Round(seconds % 1, 6) * TimeSpan.TicksPerSecond); // micro seconds
+            return true;
         }
 
         internal static double TicksToTimestamp(long ticks) {
-            return (ticks / ticksPerSecond) - epochDifferenceDouble;
+            long relativeTicks = ticks - epochTicks;
+            return relativeTicks / TimeSpan.TicksPerSecond + (relativeTicks % TimeSpan.TicksPerSecond) / ticksPerSecond;
         }
 
         private static string AscTimeFormat(DateTime dt)
@@ -96,7 +129,7 @@ namespace IronPython.Modules {
             => AscTimeFormat(DateTime.Now);
 
         public static string asctime(CodeContext/*!*/ context, [NotNone] PythonTuple time)
-            => AscTimeFormat(GetDateTimeFromTupleNoDst(context, time));
+            => AscTimeFormat(GetDateTimeFromTuple(time, out _));
 
         public static double clock() {
             InitStopWatch();
@@ -133,6 +166,7 @@ namespace IronPython.Modules {
         }
 
         public static void sleep(double tm) {
+            if (tm < 0) throw PythonOps.ValueError("sleep length must be non-negative");
             Thread.Sleep((int)(tm * 1000));
         }
 
@@ -144,26 +178,43 @@ namespace IronPython.Modules {
             => (BigInteger)Stopwatch.GetTimestamp() * 1000000000 / Stopwatch.Frequency;
 
         public static double time()
-            => TicksToTimestamp(DateTime.Now.ToUniversalTime().Ticks);
+            => TicksToTimestamp(DateTime.UtcNow.Ticks);
 
         public static PythonTuple localtime()
             => localtime(null);
 
         public static PythonTuple localtime(object? seconds) {
-            DateTime dt = seconds is null ? DateTime.Now : TimestampToDateTime(GetTimestampFromObject(seconds)).AddSeconds(-timezone);
-            return GetDateTimeTuple(dt, dt.IsDaylightSavingTime());
+            DateTime utc = seconds is null ? DateTime.UtcNow : TimestampToUtcDateTime(seconds);
+            return GetDateTimeTuple(UtcToLocalDateTime(utc), TimeZoneInfo.Local.IsDaylightSavingTime(utc));
         }
 
         public static PythonTuple gmtime()
             => gmtime(null);
 
         public static PythonTuple gmtime(object? seconds) {
-            DateTime dt = seconds is null ? DateTime.Now.ToUniversalTime() : new DateTime(TimestampToTicks(GetTimestampFromObject(seconds)), DateTimeKind.Unspecified);
+            DateTime dt = seconds is null ? DateTime.UtcNow : TimestampToUtcDateTime(seconds);
             return GetDateTimeTuple(dt, false);
         }
 
         public static double mktime(CodeContext/*!*/ context, [NotNone] PythonTuple localTime) {
-            return TicksToTimestamp(GetDateTimeFromTuple(context, localTime).AddSeconds(timezone).Ticks);
+            DateTime raw = GetDateTimeFromTuple(localTime, out int isDst);
+            TimeZoneInfo tz = TimeZoneInfo.Local;
+            if (tz.IsAmbiguousTime(raw)) {
+                // raw occurs twice (once under daylight, once under standard). Resolve directly from the
+                // ambiguous offset pair rather than going through RemoveDst+GetStandardOffset: raw can sit
+                // exactly on an AdjustmentRule's date boundary (e.g. a jurisdiction abolishing DST), where
+                // date-only rule matching can't tell which side of the transition the shifted result landed on.
+                bool preferDaylight = isDst != 0;
+                var offsets = tz.GetAmbiguousTimeOffsets(raw);
+                return TicksToTimestamp((raw - (preferDaylight ? offsets.Max() : offsets.Min())).Ticks);
+            }
+
+            DateTime res = isDst switch {
+                0 => raw,
+                < 0 => RemoveDst(raw),
+                _ => RemoveDst(raw, true),
+            };
+            return TicksToTimestamp((res - GetStandardOffset(res)).Ticks);
         }
 
         public static string strftime(CodeContext/*!*/ context, [NotNone] string format) {
@@ -171,19 +222,19 @@ namespace IronPython.Modules {
         }
 
         public static string strftime(CodeContext/*!*/ context, [NotNone] string format, [NotNone] PythonTuple dateTime) {
-            return strftime(context, format, GetDateTimeFromTupleNoDst(context, dateTime), null, TimeZoneInfo.Local, errorOnF: true);
+            return strftime(context, format, GetDateTimeFromTuple(dateTime, out _), null, TimeZoneInfo.Local, errorOnF: true);
         }
 
         public static object? strptime(CodeContext/*!*/ context, [NotNone] string @string) {
             var module = context.LanguageContext.GetStrptimeModule();
             var _strptime_time = PythonOps.GetBoundAttr(context, module, "_strptime_time");
-            return PythonOps.CallWithContext(context, _strptime_time, @string);
+            return PythonCalls.Call(context, _strptime_time, @string);
         }
 
         public static object? strptime(CodeContext/*!*/ context, [NotNone] string @string, [NotNone] string format) {
             var module = context.LanguageContext.GetStrptimeModule();
             var _strptime_time = PythonOps.GetBoundAttr(context, module, "_strptime_time");
-            return PythonOps.CallWithContext(context, _strptime_time, @string, format);
+            return PythonCalls.Call(context, _strptime_time, @string, format);
         }
 
         internal static string strftime(CodeContext/*!*/ context, string format, DateTime dt, int? microseconds, TimeZoneInfo? tzinfo = null, bool errorOnF = false) {
@@ -238,45 +289,55 @@ namespace IronPython.Modules {
             return res.ToString();
         }
 
-        internal static double DateTimeToTimestamp(DateTime dateTime) {
-            return TicksToTimestamp(RemoveDst(dateTime).Ticks);
+        private static DateTime TimestampToUtcDateTime(object seconds)
+            => new DateTime(TimestampToTicks(seconds), DateTimeKind.Utc);
+
+        // unlike TimeZoneInfo.ConvertTimeFromUtc, this throws instead of clamping when the result is out of range
+        internal static DateTime UtcToLocalDateTime(DateTime utc)
+            => new DateTime(utc.Ticks + TimeZoneInfo.Local.GetUtcOffset(utc).Ticks);
+
+        // The standard (non-DST) UTC offset in effect on the given date. Unlike TimeZoneInfo.Local.BaseUtcOffset
+        // (a single zone-wide value), this is correct even for a jurisdiction that permanently changes its
+        // standard offset (e.g. abolishing DST).
+        private static TimeSpan GetStandardOffset(DateTime date) {
+            TimeZoneInfo tz = TimeZoneInfo.Local;
+            TimeSpan offset = tz.GetUtcOffset(date);
+            if (tz.IsDaylightSavingTime(date)) {
+                var rule = GetAdjustmentRules(tz).FirstOrDefault(r => r.DaylightDelta != TimeSpan.Zero
+                                                                     && r.DateStart.Date <= date.Date && date.Date <= r.DateEnd.Date);
+                if (rule != null) offset -= rule.DaylightDelta;
+            }
+            return offset;
         }
 
-        internal static DateTime TimestampToDateTime(double timeStamp) {
-            return AddDst(new DateTime(TimestampToTicks(timeStamp)));
+        private sealed class AdjustmentRulesCache(TimeZoneInfo tz, TimeZoneInfo.AdjustmentRule[] rules) {
+            public TimeZoneInfo Tz { get; } = tz;
+            public TimeZoneInfo.AdjustmentRule[] Rules { get; } = rules;
         }
 
-        private static DateTime RemoveDst(DateTime dt) {
-            return RemoveDst(dt, false);
+        private static AdjustmentRulesCache? _adjustmentRulesCache;
+
+        private static TimeZoneInfo.AdjustmentRule[] GetAdjustmentRules(TimeZoneInfo tz) {
+            var cache = _adjustmentRulesCache;
+            if (cache is null || !ReferenceEquals(cache.Tz, tz)) {
+                cache = new AdjustmentRulesCache(tz, tz.GetAdjustmentRules());
+                _adjustmentRulesCache = cache;
+            }
+            return cache.Rules;
         }
 
-        private static DateTime RemoveDst(DateTime dt, bool always) {
+        private static DateTime RemoveDst(DateTime dt, bool always = false) {
+            // Use the date-aware standard offset (GetStandardOffset), not TimeZoneInfo.Local.BaseUtcOffset
+            if (always && TimeZoneInfo.Local.IsAmbiguousTime(dt)) {
+                // the time occurs twice (at the end of DST), pick the daylight saving time offset
+                return dt - (TimeZoneInfo.Local.GetAmbiguousTimeOffsets(dt).Max() - GetStandardOffset(dt));
+            }
+
             if (always || TimeZoneInfo.Local.IsDaylightSavingTime(dt)) {
-                dt -= TimeZoneInfo.Local.GetUtcOffset(dt) - TimeZoneInfo.Local.BaseUtcOffset;
+                dt -= TimeZoneInfo.Local.GetUtcOffset(dt) - GetStandardOffset(dt);
             }
 
             return dt;
-        }
-
-        private static DateTime AddDst(DateTime dt) {
-            if (TimeZoneInfo.Local.IsDaylightSavingTime(dt)) {
-                dt += TimeZoneInfo.Local.GetUtcOffset(dt) - TimeZoneInfo.Local.BaseUtcOffset;
-            }
-
-            return dt;
-        }
-
-        private static double GetTimestampFromObject(object seconds) {
-            if (Converter.TryConvertToInt32(seconds, out int intSeconds)) {
-                return intSeconds;
-            }
-
-            if (Converter.TryConvertToDouble(seconds, out double dblVal)) {
-                if (dblVal > long.MaxValue || dblVal < long.MinValue) throw PythonOps.ValueError("unreasonable date/time");
-                return dblVal;
-            }
-
-            throw PythonOps.TypeError("expected int, got {0}", DynamicHelpers.GetPythonType(seconds));
         }
 
         private enum FormatInfoType {
@@ -425,60 +486,30 @@ namespace IronPython.Modules {
             return new struct_time(dt.Year, dt.Month, dt.Day, dt.Hour, dt.Minute, dt.Second, Weekday(dt), dt.DayOfYear, dstMode ? 1 : 0);
         }
 
-        private static DateTime GetDateTimeFromTuple(CodeContext/*!*/ context, PythonTuple t) {
-            DateTime res = GetDateTimeFromTupleNoDst(context, t, out int[]? ints);
+        private static int ToInt32(object? o)
+            => Converter.TryConvertToIndex(o, out int i) ? i : throw PythonOps.TypeErrorForUnIndexableObject(o);
 
-            if (ints != null) {
-                switch (ints[IsDaylightSavingsIndex]) {
-                    // automatic detection
-                    case -1: res = RemoveDst(res); break;
-                    // is daylight savings time, force adjustment
-                    case 1: res = RemoveDst(res, true); break;
-                }
-            }
-            return res;
-        }
-
-        private static DateTime GetDateTimeFromTupleNoDst(CodeContext context, PythonTuple t) {
-            return GetDateTimeFromTupleNoDst(context, t, out _);
-        }
-
-        private static DateTime GetDateTimeFromTupleNoDst(CodeContext context, PythonTuple t, out int[]? ints) {
-            if (t == null) {
-                ints = null;
-                return DateTime.Now;
-            }
-
-            ints = ValidateDateTimeTuple(context, t);
-
-            var month = ints[MonthIndex];
-            if (month == 0) month = 1;
-            var day = ints[DayIndex];
-            if (day == 0) day = 1;
-
-            return new DateTime(ints[YearIndex], month, day, ints[HourIndex], ints[MinuteIndex], ints[SecondIndex]);
-        }
-
-        private static int[] ValidateDateTimeTuple(CodeContext/*!*/ context, PythonTuple t) {
+        private static DateTime GetDateTimeFromTuple(PythonTuple t, out int isDst) {
             if (t.__len__() != MaxIndex) throw PythonOps.TypeError("expected tuple of length {0}", MaxIndex);
 
-            int[] ints = new int[MaxIndex];
-            for (int i = 0; i < MaxIndex; i++) {
-                ints[i] = context.LanguageContext.ConvertToInt32(t[i]);
-            }
+            var year = ToInt32(t[YearIndex]);
+            var month = ToInt32(t[MonthIndex]);
+            var day = ToInt32(t[DayIndex]);
+            var hour = ToInt32(t[HourIndex]);
+            var minute = ToInt32(t[MinuteIndex]);
+            var second = ToInt32(t[SecondIndex]);
+            var weekday = ToInt32(t[WeekdayIndex]);
+            ToInt32(t[DayOfYearIndex]); // validate
+            isDst = ToInt32(t[IsDaylightSavingsIndex]);
 
-            int year = ints[YearIndex];
-            if (year >= 0 && year <= 99) {
-                if (year > 68) {
-                    year += 1900;
-                } else {
-                    year += 2000;
-                }
-            }
             if (year < DateTime.MinValue.Year) throw PythonOps.ValueError("year is too low");
             if (year > DateTime.MaxValue.Year) throw PythonOps.ValueError("year is too high");
-            if (ints[WeekdayIndex] < 0 || ints[WeekdayIndex] >= 7) throw PythonOps.ValueError("day of week is outside of 0-6 range");
-            return ints;
+            if (weekday < 0 || weekday >= 7) throw PythonOps.ValueError("day of week is outside of 0-6 range");
+
+            if (month == 0) month = 1;
+            if (day == 0) day = 1;
+
+            return new DateTime(year, month, day, hour, minute, second);
         }
 
         [MemberNotNull(nameof(sw))]
@@ -512,7 +543,7 @@ namespace IronPython.Modules {
             }
 
             internal struct_time(PythonTuple sequence)
-                : base(sequence) {
+                : base(DefaultContext.Default, sequence) {
             }
 
             public static struct_time __new__(CodeContext context, [NotNone] PythonType cls, int year, int month, int day, int hour, int minute, int second, int dayOfWeek, int dayOfYear, int isDst) {

@@ -114,7 +114,7 @@ namespace IronPython.Modules {
                         span = span.Slice(0, idx + 1);
                     }
                 } else if (_newline == string.Empty) {
-                    var idx = span.IndexOfAny("\r\n".AsSpan());
+                    var idx = span.IndexOfAny("\r\n");
                     if (idx != -1) {
                         if (span[idx++] == '\r') {
                             // ensure we don't split \r\n
@@ -309,7 +309,7 @@ namespace IronPython.Modules {
                     null => null,
                     string s => s,
                     Extensible<string> es => es.Value,
-                    _ => throw PythonOps.TypeError($"newline must be str or None, not {0}", PythonOps.GetPythonTypeName(tuple[1])),
+                    _ => throw PythonOps.TypeError($"newline must be str or None, not {PythonOps.GetPythonTypeName(tuple[1])}"),
                 };
                 CheckNewline(context, newline);
 
@@ -377,7 +377,7 @@ namespace IronPython.Modules {
 
                 if (_newline is null) {
                     while (true) {
-                        var idx = span.IndexOfAny("\r\n".AsSpan());
+                        var idx = span.IndexOfAny("\r\n");
                         if (idx == -1)
                             break;
 

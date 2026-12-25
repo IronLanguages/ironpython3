@@ -21,13 +21,14 @@ namespace IronPython.Runtime {
         private TracebackDelegate _traceDispatch;
         private bool _inTraceBack;
         private bool _exceptionThrown;
-        
+
 #if PROFILE_SUPPORT
         private bool _profile;
 #endif
 
-        internal PythonTracebackListener(PythonContext pythonContext, object traceObject) {
+        internal PythonTracebackListener(PythonContext pythonContext, object traceObject, bool isDummyListener) {
             _pythonContext = pythonContext;
+            IsDummyListener = isDummyListener;
 
             if (traceObject != null) {
                 _traceObject = traceObject;
@@ -63,6 +64,32 @@ namespace IronPython.Runtime {
             }
         }
 
+        // dummy listener used to maintain the frame stack on a thread without a trace function
+        internal bool IsDummyListener { get; }
+
+        [ThreadStatic]
+        private static TraceBackFrame _currentTraceFrame;
+
+        /// <summary>
+        ///   The frame of the event that a trace function handles on the current thread, which is the only frame that can jump.
+        ///   Null if no event is being handled.
+        /// </summary>
+        /// <remarks>
+        ///   It is the frame that the DLR's <see cref="Debugging.TracePipeline.TrySetNextStatement"/> moves: the frame of the innermost event
+        ///   handled on the thread (events can be handled in a nested way, see sys.call_tracing), except that the frame of a 'return' event
+        ///   does not become current. It is kept per thread rather than per listener, since a listener set later by sys.settrace can handle
+        ///   the events of a frame.
+        /// </remarks>
+        internal static TraceBackFrame CurrentTraceFrame => _currentTraceFrame;
+
+        [ThreadStatic]
+        private static Debugging.TraceEventKind _currentTraceEvent;
+
+        /// <summary>
+        ///   The kind of the event of <see cref="CurrentTraceFrame"/>.
+        /// </summary>
+        internal static Debugging.TraceEventKind CurrentTraceEvent => _currentTraceEvent;
+
 #if PROFILE_SUPPORT
         internal void SetProfile(TracebackDelegate traceDispatch) {
             _traceDispatch = traceDispatch;
@@ -86,22 +113,20 @@ namespace IronPython.Runtime {
             var thread = PythonOps.GetFunctionStack();
             TraceBackFrame pyFrame;
 
-            if (_inTraceBack) {
-                return;
-            }
-
+            // Code that the trace function runs is not traced, but it still has frames, which are pushed and popped here as usual.
             try {
                 if (kind == Debugging.TraceEventKind.FrameEnter) {
-                    traceDispatch = _traceDispatch;
-                    traceDispatchObject = _traceObject;
+                    if (!_inTraceBack) {
+                        traceDispatch = _traceDispatch;
+                        traceDispatchObject = _traceObject;
+                    }
 
                     var properties = (PythonDebuggingPayload)customPayload;
 
-                    // push the new frame
                     pyFrame = new TraceBackFrame(
                         this,
                         properties.Code,
-                        thread.Count == 0 ? null : thread[thread.Count - 1].Frame,
+                        GetFrame(thread, thread.Count - 1),
                         properties,
                         scopeCallback
                     );
@@ -131,13 +156,14 @@ namespace IronPython.Runtime {
                     pyFrame._lineNo = sourceSpan.Start.Line;
                 }
 
-                if (traceDispatchObject != null && !_exceptionThrown) {
+                if (traceDispatchObject != null && !_inTraceBack && !_exceptionThrown && !IsDummyListener) {
                     DispatchTrace(thread, kind, payload, traceDispatch, traceDispatchObject, pyFrame);
                 }
             } finally {
                 if (kind == Debugging.TraceEventKind.FrameExit && thread.Count > 0) {
                     // don't pop frames we didn't push
-                    if (thread[thread.Count - 1].Code == ((PythonDebuggingPayload)customPayload).Code) {
+                    FunctionStack top = thread[thread.Count - 1];
+                    if (top.Code == ((PythonDebuggingPayload)customPayload).Code) {
                         thread.RemoveAt(thread.Count - 1);
                     }
                 }
@@ -145,6 +171,22 @@ namespace IronPython.Runtime {
         }
 
         #endregion
+
+
+        /// <summary>
+        ///   Gets the frame object of the frame stack entry at <paramref name="index"/>, creating it if needed.
+        /// </summary>
+        /// <remarks>
+        ///   An entry pushed by code that is not traced has no frame object until one is asked for.
+        ///   Creating it here gives the frame of traced code called from there its <see cref="TraceBackFrame.f_back"/>.
+        /// </remarks>
+        private static TraceBackFrame GetFrame(List<FunctionStack> thread, int index) {
+            if (index < 0) {
+                return null;
+            }
+
+            return thread[index].Frame ?? SysModule._getframeImpl(thread[index].Context, thread.Count - 1 - index, thread);
+        }
 
         
         private void DispatchTrace(List<FunctionStack> thread, Debugging.TraceEventKind kind, object payload, TracebackDelegate traceDispatch, object traceDispatchObject, TraceBackFrame pyFrame) {
@@ -169,12 +211,20 @@ namespace IronPython.Runtime {
 
             bool traceDispatchThrew = true;
             _inTraceBack = true;
+            TraceBackFrame outerTraceFrame = _currentTraceFrame;
+            Debugging.TraceEventKind outerTraceEvent = _currentTraceEvent;
+            if (kind != Debugging.TraceEventKind.FrameExit) {
+                _currentTraceFrame = pyFrame;
+                _currentTraceEvent = kind;
+            }
             try {
                 TracebackDelegate dlg = traceDispatch(pyFrame, traceEvent, args);
                 traceDispatchThrew = false;
                 pyFrame.Setf_trace(dlg);
             } finally {
                 _inTraceBack = false;
+                _currentTraceFrame = outerTraceFrame;
+                _currentTraceEvent = outerTraceEvent;
                 if (traceDispatchThrew) {
                     // We're matching CPython's behavior here.  If the trace dispatch throws any exceptions
                     // we don't re-enable tracebacks.  We need to leave the trace callback in place though

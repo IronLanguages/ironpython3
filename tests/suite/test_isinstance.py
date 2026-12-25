@@ -79,15 +79,17 @@ class IsInstanceTest(IronPythonTestCase):
     def test_redirect(self):
         """stdin, stdout redirect and input, raw_input tests"""
 
+        tmpfile = os.path.join(self.temporary_dir, "testfile_%d.tmp" % os.getpid())
+
         old_stdin = sys.stdin
         old_stdout = sys.stdout
-        sys.stdout = open("testfile.tmp", "w")
+        sys.stdout = open(tmpfile, "w")
         print("Into the file")
         print("2+2")
         sys.stdout.close()
         sys.stdout = old_stdout
 
-        sys.stdin = open("testfile.tmp", "r")
+        sys.stdin = open(tmpfile, "r")
         s = input()
         self.assertTrue(s == "Into the file")
         s = eval(input())
@@ -95,8 +97,8 @@ class IsInstanceTest(IronPythonTestCase):
         sys.stdin.close()
         sys.stdin = old_stdin
 
-        f = open("testfile.tmp", "r")
-        g = open("testfile.tmp", "r")
+        f = open(tmpfile, "r")
+        g = open(tmpfile, "r")
         s = f.readline()
         t = g.readline()
         self.assertTrue(s == t)
@@ -105,16 +107,15 @@ class IsInstanceTest(IronPythonTestCase):
         f.close()
         g.close()
 
-        f = open("testfile.tmp", "w")
+        f = open(tmpfile, "w")
         f.writelines(["1\n", "2\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", "8\n", "9\n", "0\n"])
         f.close()
-        f = open("testfile.tmp", "r")
+        f = open(tmpfile, "r")
         l = f.readlines()
         self.assertTrue(l == ["1\n", "2\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", "8\n", "9\n", "0\n"])
         f.close()
 
-        import os
-        os.remove("testfile.tmp")
+        os.remove(tmpfile)
 
     def test_conversions(self):
         success=False
@@ -351,7 +352,7 @@ class IsInstanceTest(IronPythonTestCase):
         os.unlink(fname)
 
     def test_kwargs_primitives(self):
-        if sys.version_info >= (3,7):
+        if not is_cli and sys.version_info >= (3,7): # TODO: positional-only args (3.7)
             # starting with 3.7 these are no longer valid keyword arguments
             with self.assertRaises(TypeError): int(x=1)
             with self.assertRaises(TypeError): float(x=2)
@@ -700,21 +701,24 @@ class IsInstanceTest(IronPythonTestCase):
         # But writes to value type fields should fail with ValueError.
         success = 0
         try:
-            direct_vt.width = 5
+            with self.assertWarnsRegex(RuntimeWarning, 'may result in updating a copy'):
+                direct_vt.width = 5
         except ValueError:
             success = 1
         self.assertTrue(success == 0 and direct_vt.width == 1)
 
         success = 0
         try:
-            embedded_vt.size.width = 5
+            with self.assertWarnsRegex(RuntimeWarning, 'may result in updating a copy'):
+                embedded_vt.size.width = 5
         except ValueError:
             success = 1
         self.assertTrue(success == 0 and embedded_vt.size.width == 3)
 
         success = 0
         try:
-            embedded_vt.Size.width = 5
+            with self.assertWarnsRegex(RuntimeWarning, 'may result in updating a copy'):
+                embedded_vt.Size.width = 5
         except ValueError:
             success = 1
         self.assertTrue(success == 0 and embedded_vt.Size.width == 3)
@@ -973,5 +977,27 @@ class IsInstanceTest(IronPythonTestCase):
         # TypeError: tuple.__new__(str): str is not a subtype of tuple
         self.assertRaises(TypeError, tuple.__new__, str)
         self.assertRaises(TypeError, tuple.__new__, str, 'abc')
+
+
+    def test_container_repr(self):
+        import array, collections
+        class MyArray(array.array): pass
+        class MyBytearray(bytearray): pass
+        class MyDeque(collections.deque): pass
+        class MyDefaultDict(collections.defaultdict): pass
+        class MySet(set): pass
+
+        if is_cli or sys.version_info >= (3, 7):
+            self.assertEqual(repr(MyArray('b')), "MyArray('b')")
+            self.assertEqual(repr(MyBytearray(b'x')), "MyBytearray(b'x')")
+            self.assertEqual(repr(MyDeque(['c'])), "MyDeque(['c'])")
+            self.assertTrue("MyDefaultDict" in repr(MyDefaultDict(list)))
+        else:
+            self.assertEqual(repr(MyArray('b')), "array('b')")
+            self.assertEqual(repr(MyBytearray(b'x')), "bytearray(b'x')")
+            self.assertEqual(repr(MyDeque(['c'])), "deque(['c'])")
+            self.assertTrue("defaultdict" in repr(MyDefaultDict(list)))
+        self.assertEqual(repr(MySet()), "MySet()")
+
 
 run_test(__name__)

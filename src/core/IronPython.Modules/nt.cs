@@ -44,7 +44,7 @@ namespace IronPython.Modules {
          * Windows:
          * {'execve', '_isdir', 'getlogin', 'get_inheritable', 'statvfs_result', 'readlink', 'stat_float_times', 'getppid',
          * '_getdiskusage', 'execv', 'set_inheritable', 'device_encoding', 'isatty', '_getvolumepathname',
-         * 'times_result', 'cpu_count', 'get_handle_inheritable', 'set_handle_inheritable'}
+         * 'times_result', 'get_handle_inheritable', 'set_handle_inheritable'}
          */
 
 #if FEATURE_PROCESS
@@ -285,8 +285,8 @@ namespace IronPython.Modules {
 #if FEATURE_FILESYSTEM
 
         public static void chdir([NotNone] string path) {
-            if (String.IsNullOrEmpty(path)) {
-                throw PythonOps.OSError(PythonExceptions._OSError.ERROR_INVALID_NAME, "Path cannot be an empty string", path, PythonExceptions._OSError.ERROR_INVALID_NAME);
+            if (string.IsNullOrEmpty(path)) {
+                throw GetOsOrWinError(PythonErrno.ENOENT, PythonExceptions._OSError.ERROR_INVALID_NAME, path);
             }
 
             try {
@@ -359,7 +359,7 @@ namespace IronPython.Modules {
             }
         }
 
-        public static object? cpu_count() => null; // TODO: implement me!
+        public static int cpu_count() => Environment.ProcessorCount;
 
         public static int dup(CodeContext/*!*/ context, int fd) {
             PythonFileManager fileManager = context.LanguageContext.FileManager;
@@ -454,7 +454,7 @@ namespace IronPython.Modules {
                 }
                 if (streams.IsConsoleStream()) return new stat_result(0x2000);
                 if (streams.IsStandardIOStream()) return new stat_result(0x1000);
-                if (StatStream(streams.ReadStream) is not null and var res) return res;
+                if (StatStream(streams.ReadStream) is object res) return res;
             }
             return LightExceptions.Throw(PythonOps.OSError(PythonErrno.EBADF, "Bad file descriptor"));
 
@@ -552,8 +552,8 @@ namespace IronPython.Modules {
                 path = getcwd(context);
             }
 
-            if (path == string.Empty) {
-                throw PythonOps.OSError(PythonExceptions._OSError.ERROR_PATH_NOT_FOUND, "The system cannot find the path specified", path, PythonExceptions._OSError.ERROR_PATH_NOT_FOUND);
+            if (path.Length == 0) {
+                throw GetOsOrWinError(PythonErrno.ENOENT, PythonExceptions._OSError.ERROR_PATH_NOT_FOUND, path);
             }
 
 #if !NETFRAMEWORK
@@ -596,11 +596,17 @@ namespace IronPython.Modules {
             "Equivalent to calling stat(...) with follow_symlinks=False.")]
         [LightThrowing]
         public static object lstat([NotNone] string path, [ParamDictionary] IDictionary<string, object> kwargs) {
-            if (kwargs.ContainsKey("follow_symlinks"))
-                throw PythonOps.TypeError("'follow_symlinks' is an invalid keyword argument for lstat(...)");
+            foreach (var key in kwargs.Keys) {
+                switch (key) {
+                    case "dir_fd":
+                        // TODO: implement this
+                        break;
+                    default:
+                        return LightExceptions.Throw(PythonOps.TypeError("'{0}' is an invalid keyword argument for {1}(...)", key, nameof(lstat)));
+                }
+            }
 
-            kwargs["follow_symlinks"] = false;
-            return stat(path, kwargs);
+            return statImpl(path, follow_symlinks: false);
         }
 
         [LightThrowing, Documentation("")]
@@ -615,50 +621,92 @@ namespace IronPython.Modules {
         public sealed class DirEntry {
             private readonly CodeContext context;
             private readonly FileSystemInfo info;
+            private readonly string dirPath;
             private readonly bool asBytes;
 
-            internal DirEntry(CodeContext context, FileSystemInfo info, bool asBytes) {
+            internal DirEntry(CodeContext context, string dirPath, FileSystemInfo info, bool asBytes) {
                 this.context = context;
                 this.info = info;
+                this.dirPath = dirPath;
                 this.asBytes = asBytes;
             }
 
-            public object path => asBytes ? info.FullName.ToFsBytes(context) : info.FullName;
+            public object path => asBytes ? Path.Combine(dirPath, info.Name).ToFsBytes(context) : Path.Combine(dirPath, info.Name);
             public object name => asBytes ? info.Name.ToFsBytes(context) : info.Name;
 
             [LightThrowing]
             public object? inode() {
-                var obj = stat(follow_symlinks: false);
+                var obj = statImpl(info.FullName, follow_symlinks: false);
                 if (obj is stat_result res) return res.st_ino;
                 return obj;
             }
 
-            public bool is_dir(bool follow_symlinks = true) => info.Attributes.HasFlag(FileAttributes.Directory);
+            // TODO: Windows symlinks are not supported yet, so reparse points are treated like regular entries
+            private bool IsSymlink => !RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && info.Attributes.HasFlag(FileAttributes.ReparsePoint);
 
-            public bool is_file(bool follow_symlinks = true) => !is_dir();
+            public bool is_dir(bool follow_symlinks = true) {
+                if (IsSymlink) {
+                    return follow_symlinks && IsLinkTargetType(S_IFDIR);
+                }
+                return info.Attributes.HasFlag(FileAttributes.Directory);
+            }
 
-            public bool is_symlink() => info.Attributes.HasFlag(FileAttributes.ReparsePoint) ? throw new NotImplementedException() : false;
+            public bool is_file(bool follow_symlinks = true) {
+                if (IsSymlink) {
+                    return follow_symlinks && IsLinkTargetType(S_IFREG);
+                }
+                return !info.Attributes.HasFlag(FileAttributes.Directory);
+            }
+
+            private const int S_IFMT = 0xF000;
+            private const int S_IFDIR = 0x4000;
+            private const int S_IFREG = 0x8000;
+
+            private bool IsLinkTargetType(int fileType) {
+                var obj = statImpl(info.FullName, follow_symlinks: true);
+                if (obj is stat_result res) {
+                    return (Convert.ToInt32(res.st_mode) & S_IFMT) == fileType;
+                }
+                // like CPython, a broken symlink is neither a file nor a directory
+                if (LightExceptions.GetLightException(obj) is Exception ex) {
+                    if (ex.GetPythonException() is PythonExceptions._OSError { errno: int errno } && errno == PythonErrno.ENOENT) {
+                        return false;
+                    }
+                    throw ex;
+                }
+                return false;
+            }
+
+            public bool is_symlink() => IsSymlink;
 
             [LightThrowing]
-            public object? stat(bool follow_symlinks = true) => PythonNT.stat(info.FullName, new Dictionary<string, object>());
+            public object? stat(bool follow_symlinks = true) {
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                    return statWindowsImpl(info);
+                return statImpl(info.FullName, follow_symlinks: follow_symlinks);
+            }
 
             public string __repr__(CodeContext context) => $"<DirEntry {PythonOps.Repr(context, name)}>";
+
+            public object __fspath__(CodeContext context) => path;
         }
 
         [PythonType, PythonHidden]
         public sealed class ScandirIterator : IEnumerable<DirEntry>, IEnumerator<DirEntry> {
             private readonly CodeContext context;
+            private readonly string path;
             private readonly IEnumerator<FileSystemInfo> enumerator;
             private readonly bool asBytes;
 
-            internal ScandirIterator(CodeContext context, IEnumerable<FileSystemInfo> list, bool asBytes) {
+            internal ScandirIterator(CodeContext context, string path, IEnumerable<FileSystemInfo> list, bool asBytes) {
                 this.context = context;
+                this.path = path;
                 enumerator = list.GetEnumerator();
                 this.asBytes = asBytes;
             }
 
             [PythonHidden]
-            public DirEntry Current => new DirEntry(context, enumerator.Current, asBytes);
+            public DirEntry Current => new DirEntry(context, path, enumerator.Current, asBytes);
 
             object IEnumerator.Current => Current;
 
@@ -675,21 +723,25 @@ namespace IronPython.Modules {
 
             [PythonHidden]
             public void Reset() => enumerator.Reset();
+
+            public void close() => Dispose();
         }
 
         public static ScandirIterator scandir(CodeContext context, string? path = null)
-            => new ScandirIterator(context, ScandirHelper(context, path), asBytes: false);
+            => new ScandirIterator(context, path ?? ".", ScandirHelper(context, path), asBytes: false);
 
-        public static ScandirIterator scandir(CodeContext context, [NotNone] object path)
-            => new ScandirIterator(context, ScandirHelper(context, ConvertToFsString(context, path, nameof(path), orType: "None")), asBytes: true);
+        public static ScandirIterator scandir(CodeContext context, [NotNone] object path) {
+            var fsPath = ConvertToFsString(context, path, nameof(path), orType: "None");
+            return new ScandirIterator(context, fsPath, ScandirHelper(context, fsPath), asBytes: true);
+        }
 
         private static IEnumerable<FileSystemInfo> ScandirHelper(CodeContext context, string? path) {
             if (path == null) {
                 path = getcwd(context);
             }
 
-            if (path == string.Empty) {
-                throw PythonOps.OSError(PythonExceptions._OSError.ERROR_PATH_NOT_FOUND, "The system cannot find the path specified", path, PythonExceptions._OSError.ERROR_PATH_NOT_FOUND);
+            if (path.Length == 0) {
+                throw GetOsOrWinError(PythonErrno.ENOENT, PythonExceptions._OSError.ERROR_PATH_NOT_FOUND, path);
             }
 
 #if !NETFRAMEWORK
@@ -731,8 +783,19 @@ namespace IronPython.Modules {
             }
 
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
-                // TODO: implement this
+#if NET && false // TODO: re-enable once symlinks are better supported
+                if (File.Exists(src)) {
+                    File.CreateSymbolicLink(dst, src);
+                }
+                else if (Directory.Exists(src) || target_is_directory) {
+                    Directory.CreateSymbolicLink(dst, src);
+                }
+                else {
+                    File.CreateSymbolicLink(dst, src);
+                }
+#else
                 throw new NotImplementedException();
+#endif
             } else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
                 symlinkUnix(src, dst);
             } else {
@@ -848,6 +911,8 @@ namespace IronPython.Modules {
                         throw PythonOps.TypeError("'{0}' is an invalid keyword argument for {1}()", kvp.Key, nameof(open));
                 }
             }
+
+            VerifyPath(path, functionName: nameof(open), argName: nameof(path));
 
             if ((RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) && !ClrModule.IsMono) {
                 // Use PosixFileStream to operate on fd directly
@@ -1142,7 +1207,7 @@ namespace IronPython.Modules {
 
         private static object SpawnProcessImpl(CodeContext/*!*/ context, Process process, int mode, string path, object? args, [CallerMemberName] string? methodname = null) {
             try {
-                process.StartInfo.Arguments = ArgumentsToString(context, args, methodname);
+                SetArguments(process.StartInfo, ArgumentsToList(context, args, methodname));
                 process.StartInfo.FileName = path;
                 process.StartInfo.UseShellExecute = false;
             } catch (Exception e) {
@@ -1177,6 +1242,48 @@ namespace IronPython.Modules {
                 _processToIdMapping[id] = process;
                 return ScriptingRuntimeHelpers.Int32ToObject(id);
             }
+
+            // Set the process arguments from the list of args
+            static void SetArguments(ProcessStartInfo startInfo, List<string> args) {
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
+                    startInfo.Arguments = string.Join(" ", args);
+                    return;
+                }
+
+#if NET
+                foreach (var arg in args) {
+                    startInfo.ArgumentList.Add(arg);
+                }
+#else
+                startInfo.Arguments = string.Join(" ", args.Select(QuoteIfNeeded));
+
+                static string QuoteIfNeeded(string str) {
+                    if (str.Contains(' ')) {
+                        return "\"" + str.Replace("\"", "\"\"") + "\"";
+                    }
+                    return str;
+                }
+#endif
+            }
+
+            static List<string> ArgumentsToList(CodeContext/*!*/ context, object? args, string? methodname) {
+                IEnumerator? argsEnumerator;
+                if (!PythonOps.TryGetEnumerator(context, args, out argsEnumerator)) {
+                    throw PythonOps.TypeErrorForBadInstance("args parameter must be sequence, not {0}", args);
+                }
+
+                var list = new List<string>();
+                try {
+                    // skip the first element, which is the name of the command being run
+                    argsEnumerator.MoveNext();
+                    while (argsEnumerator.MoveNext()) {
+                        list.Add(ConvertToFsString(context, argsEnumerator.Current, "elements of 'args'", methodname));
+                    }
+                } finally {
+                    (argsEnumerator as IDisposable)?.Dispose();
+                }
+                return list;
+            }
         }
 
         /// <summary>
@@ -1198,45 +1305,6 @@ namespace IronPython.Modules {
             }
         }
 #endif
-
-        /// <summary>
-        /// Convert a sequence of args to a string suitable for using to spawn a process.
-        /// </summary>
-        private static string ArgumentsToString(CodeContext/*!*/ context, object? args, string? methodname) {
-            IEnumerator? argsEnumerator;
-            StringBuilder? sb = null;
-            if (!PythonOps.TryGetEnumerator(context, args, out argsEnumerator)) {
-                throw PythonOps.TypeErrorForBadInstance("args parameter must be sequence, not {0}", args);
-            }
-
-            bool space = false;
-            try {
-                // skip the first element, which is the name of the command being run
-                argsEnumerator.MoveNext();
-                while (argsEnumerator.MoveNext()) {
-                    if (sb == null) sb = new StringBuilder(); // lazy creation
-                    string strarg = ConvertToFsString(context, argsEnumerator.Current, "elements of 'args'", methodname);
-                    if (space) {
-                        sb.Append(' ');
-                    }
-                    if (strarg.IndexOf(' ') != -1) {
-                        sb.Append('"');
-                        // double quote any existing quotes
-                        sb.Append(strarg.Replace("\"", "\"\""));
-                        sb.Append('"');
-                    } else {
-                        sb.Append(strarg);
-                    }
-                    space = true;
-                }
-            } finally {
-                IDisposable? disposable = argsEnumerator as IDisposable;
-                if (disposable != null) disposable.Dispose();
-            }
-
-            if (sb == null) return "";
-            return sb.ToString();
-        }
 
 #if FEATURE_PROCESS
         [SupportedOSPlatform("windows"), PythonHidden(PlatformsAttribute.PlatformFamily.Unix)]
@@ -1264,7 +1332,7 @@ namespace IronPython.Modules {
 
         [PythonType]
         public sealed class stat_result : PythonTuple {
-            public const int n_fields = 16;
+            public static readonly int n_fields = RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? 19 : 16;
             public const int n_sequence_fields = 10;
             public const int n_unnamed_fields = 3;
 
@@ -1272,22 +1340,53 @@ namespace IronPython.Modules {
 
             private static object ToInt(BigInteger x) => x.AsInt32(out int i) ? i : (object)x;
 
-            internal stat_result(int mode) : this(new object[10] { mode, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, null) { }
+            internal stat_result(int mode) : this([ mode, 0, 0, 0, 0, 0, 0, 0, 0, 0 ], null) { }
 
             [SupportedOSPlatform("linux")]
             [SupportedOSPlatform("macos")]
             internal stat_result(Mono.Unix.Native.Stat stat)
-                : this(new object[16] {Mono.Unix.Native.NativeConvert.FromFilePermissions(stat.st_mode), ToInt(stat.st_ino), ToInt(stat.st_dev), ToInt(stat.st_nlink), ToInt(stat.st_uid), ToInt(stat.st_gid), ToInt(stat.st_size),
-                      ToInt(stat.st_atime), ToInt(stat.st_mtime), ToInt(stat.st_ctime),
-                      stat.st_atime + stat.st_atime_nsec / (double)nanosecondsPerSeconds, stat.st_mtime + stat.st_mtime_nsec / (double)nanosecondsPerSeconds, stat.st_ctime + stat.st_ctime_nsec / (double)nanosecondsPerSeconds,
-                      ToInt(stat.st_atime * nanosecondsPerSeconds + stat.st_atime_nsec), ToInt(stat.st_mtime * nanosecondsPerSeconds + stat.st_mtime_nsec), ToInt(stat.st_ctime * nanosecondsPerSeconds + stat.st_ctime_nsec) }, null) { }
+                : this([
+                    Mono.Unix.Native.NativeConvert.FromFilePermissions(stat.st_mode),
+                    ToInt(stat.st_ino),
+                    ToInt(stat.st_dev),
+                    ToInt(stat.st_nlink),
+                    ToInt(stat.st_uid),
+                    ToInt(stat.st_gid),
+                    ToInt(stat.st_size),
+                    ToInt(stat.st_atime),
+                    ToInt(stat.st_mtime),
+                    ToInt(stat.st_ctime),
+                    stat.st_atime + stat.st_atime_nsec / (double)nanosecondsPerSeconds,
+                    stat.st_mtime + stat.st_mtime_nsec / (double)nanosecondsPerSeconds,
+                    stat.st_ctime + stat.st_ctime_nsec / (double)nanosecondsPerSeconds,
+                    ToInt(stat.st_atime * nanosecondsPerSeconds + stat.st_atime_nsec),
+                    ToInt(stat.st_mtime * nanosecondsPerSeconds + stat.st_mtime_nsec),
+                    ToInt(stat.st_ctime * nanosecondsPerSeconds + stat.st_ctime_nsec),
+                    ToInt(stat.st_blksize),
+                    ToInt(stat.st_blocks),
+                    ToInt(stat.st_rdev),
+                ], null) { }
 
             [SupportedOSPlatform("windows")]
             internal stat_result(int mode, ulong fileidx, long size, long st_atime_ns, long st_mtime_ns, long st_ctime_ns)
-                : this(new object[16] { mode, ToInt(fileidx), 0, 0, 0, 0, ToInt(size),
-                      ToInt(st_atime_ns / nanosecondsPerSeconds), ToInt(st_mtime_ns / nanosecondsPerSeconds), ToInt(st_ctime_ns / nanosecondsPerSeconds),
-                      st_atime_ns / (double)nanosecondsPerSeconds, st_mtime_ns / (double)nanosecondsPerSeconds, st_ctime_ns / (double)nanosecondsPerSeconds,
-                      ToInt(st_atime_ns), ToInt(st_mtime_ns), ToInt(st_ctime_ns) }, null) { }
+                : this([
+                    mode,
+                    ToInt(fileidx),
+                    0,
+                    0,
+                    0,
+                    0,
+                    ToInt(size),
+                    ToInt(st_atime_ns / nanosecondsPerSeconds),
+                    ToInt(st_mtime_ns / nanosecondsPerSeconds),
+                    ToInt(st_ctime_ns / nanosecondsPerSeconds),
+                    st_atime_ns / (double)nanosecondsPerSeconds,
+                    st_mtime_ns / (double)nanosecondsPerSeconds,
+                    st_ctime_ns / (double)nanosecondsPerSeconds,
+                    ToInt(st_atime_ns),
+                    ToInt(st_mtime_ns),
+                    ToInt(st_ctime_ns),
+                ], null) { }
 
             private stat_result(object?[] statResult, PythonDictionary? dict) : base(statResult.Take(n_sequence_fields).ToArray()) {
                 if (statResult.Length < n_sequence_fields) {
@@ -1332,6 +1431,26 @@ namespace IronPython.Modules {
                 } else if (TryGetDictValue(dict, "st_ctime_ns", out obj)) {
                     st_ctime_ns = obj;
                 }
+
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
+                    if (statResult.Length >= 17) {
+                        st_blksize = statResult[16];
+                    } else if (TryGetDictValue(dict, "st_blksize", out obj)) {
+                        st_blksize = obj;
+                    }
+
+                    if (statResult.Length >= 18) {
+                        st_blocks = statResult[17];
+                    } else if (TryGetDictValue(dict, "st_blocks", out obj)) {
+                        st_blocks = obj;
+                    }
+
+                    if (statResult.Length >= 19) {
+                        st_rdev = statResult[18];
+                    } else if (TryGetDictValue(dict, "st_rdev", out obj)) {
+                        st_rdev = obj;
+                    }
+                }
             }
 
             public static stat_result __new__(CodeContext context, [NotNone] PythonType cls, [NotNone] IEnumerable<object?> sequence, PythonDictionary? dict = null) {
@@ -1364,6 +1483,21 @@ namespace IronPython.Modules {
             public object? st_mtime_ns { get; }
             public object? st_ctime_ns { get; }
 
+            [PythonHidden(PlatformsAttribute.PlatformFamily.Windows)]
+            [SupportedOSPlatform("linux")]
+            [SupportedOSPlatform("macos")]
+            public object? st_blksize { get; }
+
+            [PythonHidden(PlatformsAttribute.PlatformFamily.Windows)]
+            [SupportedOSPlatform("linux")]
+            [SupportedOSPlatform("macos")]
+            public object? st_blocks { get; }
+
+            [PythonHidden(PlatformsAttribute.PlatformFamily.Windows)]
+            [SupportedOSPlatform("linux")]
+            [SupportedOSPlatform("macos")]
+            public object? st_rdev { get; }
+
             public override string/*!*/ __repr__(CodeContext/*!*/ context) {
                 return string.Format("os.stat_result("
                     + "st_mode={0}, "
@@ -1379,24 +1513,34 @@ namespace IronPython.Modules {
             }
 
             public PythonTuple __reduce__() {
-                PythonDictionary timeDict = new PythonDictionary(3);
+                PythonDictionary timeDict = new PythonDictionary(9);
                 timeDict["st_atime"] = _atime;
                 timeDict["st_mtime"] = _mtime;
                 timeDict["st_ctime"] = _ctime;
                 timeDict["st_atime_ns"] = st_atime_ns;
                 timeDict["st_mtime_ns"] = st_mtime_ns;
                 timeDict["st_ctime_ns"] = st_ctime_ns;
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
+                    timeDict["st_blksize"] = st_blksize;
+                    timeDict["st_blocks"] = st_blocks;
+                    timeDict["st_rdev"] = st_rdev;
+                }
 
                 return MakeTuple(
                     DynamicHelpers.GetPythonTypeFromType(typeof(stat_result)),
-                    MakeTuple(new PythonTuple(this), timeDict)
+                    MakeTuple(new PythonTuple(DefaultContext.Default, this), timeDict)
                 );
             }
         }
 
-        private static bool HasExecutableExtension(string path) {
-            string extension = Path.GetExtension(path).ToLower(CultureInfo.InvariantCulture);
-            return (extension == ".exe" || extension == ".dll" || extension == ".com" || extension == ".bat");
+        private static readonly string[] ExecutableExtensions = [".com", ".exe", ".bat", ".cmd"]; // default PATHEXT order
+
+        [SupportedOSPlatform("windows")]
+        private static bool HasExecutableExtension(string extension) {
+            foreach (string e in ExecutableExtensions) {
+                if (extension.Equals(e, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
         }
 
         private const int OPEN_EXISTING = 3;
@@ -1415,6 +1559,13 @@ namespace IronPython.Modules {
             int dwFlagsAndAttributes,
             IntPtr hTemplateFile);
 
+        private const int FILE_TYPE_DISK = 0x0001;
+        private const int FILE_TYPE_CHAR = 0x0002;
+        private const int FILE_TYPE_PIPE = 0x0003;
+
+        [DllImport("kernel32.dll")]
+        private static extern int GetFileType(SafeFileHandle hFile);
+
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetFileInformationByHandle(SafeFileHandle hFile, out BY_HANDLE_FILE_INFORMATION lpFileInformation);
 
@@ -1432,6 +1583,30 @@ namespace IronPython.Modules {
             public uint FileIndexLow;
         }
 
+        private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+        [DllImport("kernel32.dll", EntryPoint = "FindFirstFileW", SetLastError = true, CharSet = CharSet.Unicode, BestFitMapping = false)]
+        private static extern IntPtr FindFirstFile(string lpFileName, out WIN32_FIND_DATA lpFindFileData);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool FindClose(IntPtr hFindFile);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WIN32_FIND_DATA {
+            public uint dwFileAttributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ftCreationTime;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ftLastAccessTime;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ftLastWriteTime;
+            public uint nFileSizeHigh;
+            public uint nFileSizeLow;
+            public uint dwReserved0;
+            public uint dwReserved1;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string cFileName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
+            public string cAlternateFileName;
+        }
+
         [Documentation("stat(path, *, dir_fd=None, follow_symlinks=True) -> stat_result\n\n" +
             "Gathers statistics about the specified file or directory")]
         [LightThrowing]
@@ -1440,72 +1615,137 @@ namespace IronPython.Modules {
                 return LightExceptions.Throw(PythonOps.TypeError("expected string, got NoneType"));
             }
 
+            bool follow_symlinks = true;
             foreach (var key in kwargs.Keys) {
                 switch (key) {
                     case "dir_fd":
+                        // TODO: implement this
+                        break;
                     case "follow_symlinks":
-                        // TODO: implement these!
+                        follow_symlinks = kwargs[key] is bool b ? b : Converter.ConvertToBoolean(kwargs[key]);
                         break;
                     default:
                         return LightExceptions.Throw(PythonOps.TypeError("'{0}' is an invalid keyword argument for this function", key));
                 }
             }
 
+            return statImpl(path, follow_symlinks);
+        }
+
+        private static object statImpl(string path, bool follow_symlinks) {
+            if (path.Length == 0) {
+                return LightExceptions.Throw(GetOsOrWinError(PythonErrno.ENOENT, PythonExceptions._OSError.ERROR_PATH_NOT_FOUND, path));
+            }
+
             VerifyPath(path, functionName: nameof(stat), argName: nameof(path));
 
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
-                try {
-                    FileInfo fi = new FileInfo(path);
-                    int mode = 0;
-                    long size;
-
-                    if (IsNulFile(path)) {
-                        return new stat_result(0x2000);
-                    } else if (Directory.Exists(path)) {
-                        size = 0;
-                        mode = 0x4000 | S_IEXEC;
-                    } else if (File.Exists(path)) {
-                        size = fi.Length;
-                        mode = 0x8000;
-                        if (HasExecutableExtension(path)) {
-                            mode |= S_IEXEC;
-                        }
-                    } else {
-                        return LightExceptions.Throw(PythonOps.OSError(0, "file does not exist", path, PythonExceptions._OSError.ERROR_PATH_NOT_FOUND));
-                    }
-
-                    mode |= S_IREAD;
-                    if ((fi.Attributes & FileAttributes.ReadOnly) == 0) {
-                        mode |= S_IWRITE;
-                    }
-
-                    const long epochDifferenceLong = 62135596800 * TimeSpan.TicksPerSecond;
-
-                    // 1 tick = 100 nanoseconds
-                    long st_atime_ns = (fi.LastAccessTime.ToUniversalTime().Ticks - epochDifferenceLong) * 100;
-                    long st_mtime_ns = (fi.LastWriteTime.ToUniversalTime().Ticks - epochDifferenceLong) * 100;
-                    long st_ctime_ns = (fi.CreationTime.ToUniversalTime().Ticks - epochDifferenceLong) * 100;
-
-                    ulong fileIdx = 0;
-                    var handle = CreateFile(path, FILE_READ_ATTRIBUTES, 0, IntPtr.Zero, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
-                    if (!handle.IsInvalid) {
-                        if (GetFileInformationByHandle(handle, out BY_HANDLE_FILE_INFORMATION fileInfo)) {
-                            fileIdx = (((ulong)fileInfo.FileIndexHigh) << 32) + fileInfo.FileIndexLow;
-                        }
-                        handle.Close();
-                    }
-
-                    return new stat_result(mode, fileIdx, size, st_atime_ns, st_mtime_ns, st_ctime_ns);
-                } catch (ArgumentException) {
-                    return LightExceptions.Throw(PythonOps.OSError(0, "The path is invalid", path, PythonExceptions._OSError.ERROR_INVALID_NAME));
-                } catch (Exception e) {
-                    return LightExceptions.Throw(ToPythonException(e, path));
-                }
+                return statWindows(path);
             } else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
+                if (!follow_symlinks) return lstatUnix(path);
                 return statUnix(path);
             } else {
                 throw new PlatformNotSupportedException();
             }
+        }
+
+        /// <summary>
+        /// Gets all the stat information from a single handle (like CPython's win32_xstat_slow_impl).
+        /// The information is about the path itself, reparse points are not followed (TODO).
+        /// </summary>
+        [SupportedOSPlatform("windows")]
+        private static object statWindows(string path) {
+            using var handle = CreateFile(path, FILE_READ_ATTRIBUTES, 0, IntPtr.Zero, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+            if (handle.IsInvalid) {
+                int error = Marshal.GetLastWin32Error();
+                if (error == PythonExceptions._OSError.ERROR_ACCESS_DENIED || error == PythonExceptions._OSError.ERROR_SHARING_VIOLATION) {
+                    // the file exists but can't be opened, try reading the parent directory
+                    IntPtr findHandle = FindFirstFile(path, out WIN32_FIND_DATA findData);
+                    if (findHandle != INVALID_HANDLE_VALUE) {
+                        FindClose(findHandle);
+                        return MakeStatResult(findData.dwFileAttributes, findData.nFileSizeHigh, findData.nFileSizeLow, findData.ftLastAccessTime, findData.ftLastWriteTime, findData.ftCreationTime, fileIdx: 0);
+                    }
+                }
+                return LightExceptions.Throw(GetWin32Error(error, path));
+            }
+
+            switch (GetFileType(handle)) {
+                case FILE_TYPE_DISK:
+                    break;
+                case FILE_TYPE_CHAR:
+                    return new stat_result(0x2000);
+                case FILE_TYPE_PIPE:
+                    return new stat_result(0x1000);
+                default:
+                    return LightExceptions.Throw(GetOsOrWinError(PythonErrno.ENOENT, PythonExceptions._OSError.ERROR_PATH_NOT_FOUND, path));
+            }
+
+            if (!GetFileInformationByHandle(handle, out BY_HANDLE_FILE_INFORMATION info)) {
+                return LightExceptions.Throw(GetWin32Error(Marshal.GetLastWin32Error(), path));
+            }
+
+            return MakeStatResult(info.FileAttributes, info.FileSizeHigh, info.FileSizeLow, info.LastAccessTime, info.LastWriteTime, info.CreationTime, ((ulong)info.FileIndexHigh << 32) + info.FileIndexLow);
+
+            stat_result MakeStatResult(uint attributes, uint sizeHigh, uint sizeLow, System.Runtime.InteropServices.ComTypes.FILETIME atime, System.Runtime.InteropServices.ComTypes.FILETIME mtime, System.Runtime.InteropServices.ComTypes.FILETIME ctime, ulong fileIdx) {
+                bool isDirectory = ((FileAttributes)attributes & FileAttributes.Directory) != 0;
+                return MakeWindowsStatResult(
+                    (FileAttributes)attributes,
+                    isDirectory ? null : Path.GetExtension(path),
+                    isDirectory ? 0 : ((long)sizeHigh << 32) | sizeLow,
+                    ToUnixTimeNs(atime),
+                    ToUnixTimeNs(mtime),
+                    ToUnixTimeNs(ctime),
+                    fileIdx);
+            }
+
+            static long ToUnixTimeNs(System.Runtime.InteropServices.ComTypes.FILETIME ft) {
+                // FILETIME counts 100 nanosecond intervals since 1601-01-01 UTC
+                const long epochDifference = 116444736000000000;
+                return ((((long)ft.dwHighDateTime) << 32 | (uint)ft.dwLowDateTime) - epochDifference) * 100;
+            }
+        }
+
+        [SupportedOSPlatform("windows")]
+        private static stat_result statWindowsImpl(FileSystemInfo fsi) {
+            const long epochDifferenceLong = 62135596800 * TimeSpan.TicksPerSecond;
+
+            // 1 tick = 100 nanoseconds
+            long st_atime_ns = (fsi.LastAccessTime.ToUniversalTime().Ticks - epochDifferenceLong) * 100;
+            long st_mtime_ns = (fsi.LastWriteTime.ToUniversalTime().Ticks - epochDifferenceLong) * 100;
+            long st_ctime_ns = (fsi.CreationTime.ToUniversalTime().Ticks - epochDifferenceLong) * 100;
+
+            ulong fileIdx = 0;
+            using var handle = CreateFile(fsi.FullName, FILE_READ_ATTRIBUTES, 0, IntPtr.Zero, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+            if (!handle.IsInvalid && GetFileInformationByHandle(handle, out BY_HANDLE_FILE_INFORMATION fileInfo)) {
+                fileIdx = (((ulong)fileInfo.FileIndexHigh) << 32) + fileInfo.FileIndexLow;
+            }
+
+            if (fsi is FileInfo fi) {
+                return MakeWindowsStatResult(fsi.Attributes, fi.Extension, fi.Length, st_atime_ns, st_mtime_ns, st_ctime_ns, fileIdx);
+            }
+            Debug.Assert(fsi is DirectoryInfo);
+            return MakeWindowsStatResult(fsi.Attributes, null, 0, st_atime_ns, st_mtime_ns, st_ctime_ns, fileIdx);
+        }
+
+        /// <param name="extension">The file extension, or null for a directory.</param>
+        [SupportedOSPlatform("windows")]
+        private static stat_result MakeWindowsStatResult(FileAttributes attributes, string? extension, long size, long st_atime_ns, long st_mtime_ns, long st_ctime_ns, ulong fileIdx) {
+            int mode;
+            if (extension is null) {
+                mode = 0x4000 | S_IEXEC;
+            } else {
+                mode = 0x8000;
+                if (HasExecutableExtension(extension)) {
+                    mode |= S_IEXEC;
+                }
+            }
+
+            mode |= S_IREAD;
+            if ((attributes & FileAttributes.ReadOnly) == 0) {
+                mode |= S_IWRITE;
+            }
+
+            return new stat_result(mode, fileIdx, size, st_atime_ns, st_mtime_ns, st_ctime_ns);
         }
 
         [LightThrowing, Documentation("")]
@@ -1577,8 +1817,13 @@ namespace IronPython.Modules {
         public static terminal_size get_terminal_size(CodeContext context)
             => get_terminal_size(1); // stdout
 
-        public static terminal_size get_terminal_size(int fd)
-            => new terminal_size(new object[2] { Console.WindowWidth, Console.WindowHeight }); // TODO: use the fd
+        public static terminal_size get_terminal_size(int fd) {
+            // TODO: use the fd
+            int columns = Console.WindowWidth;
+            int lines = Console.WindowHeight;
+            if (columns < 0 || lines < 0) throw GetOsError(PythonErrno.ENOTTY);
+            return new terminal_size(new object[2] { columns, lines });
+        }
 
         [PythonType]
         public sealed class terminal_size : PythonTuple {
@@ -1637,8 +1882,6 @@ namespace IronPython.Modules {
             }
         }
 
-
-
 #if FEATURE_FILESYSTEM
         public static object times() {
             System.Diagnostics.Process p = System.Diagnostics.Process.GetCurrentProcess();
@@ -1661,7 +1904,17 @@ namespace IronPython.Modules {
                         throw PythonOps.TypeError("'{0}' is an invalid keyword argument for this function", key);
                 }
             }
-            UnlinkWorker(path);
+
+            if (path.IndexOfAny(Path.GetInvalidPathChars()) != -1 || Path.GetFileName(path).IndexOfAny(Path.GetInvalidFileNameChars()) != -1) {
+                throw GetOsOrWinError(PythonErrno.ENOENT, PythonExceptions._OSError.ERROR_INVALID_NAME, path);
+            }
+
+            try {
+                File.GetAttributes(path); // this will throw an exception if the file doesn't exist (File.Exists can false return for symlinks)
+                File.Delete(path); // will throw an exception on access denied, no exception on file not existing
+            } catch (Exception e) {
+                throw ToPythonException(e, path);
+            }
         }
 
         [Documentation("")]
@@ -1683,24 +1936,6 @@ namespace IronPython.Modules {
         [Documentation("")]
         public static void unlink(CodeContext context, object? path, [ParamDictionary] IDictionary<string, object> kwargs)
             => unlink(ConvertToFsString(context, path, nameof(path)), kwargs);
-
-        private static void UnlinkWorker(string path) {
-            if (path == null) {
-                throw new ArgumentNullException(nameof(path));
-            } else if (path.IndexOfAny(Path.GetInvalidPathChars()) != -1 || Path.GetFileName(path).IndexOfAny(Path.GetInvalidFileNameChars()) != -1) {
-                throw PythonOps.OSError(PythonExceptions._OSError.ERROR_INVALID_NAME, "The filename, directory name, or volume label syntax is incorrect", path, PythonExceptions._OSError.ERROR_INVALID_NAME);
-            }
-
-            bool existing = File.Exists(path); // will return false also on access denied
-            try {
-                File.Delete(path); // will throw an exception on access denied, no exception on file not existing
-            } catch (Exception e) {
-                throw ToPythonException(e, path);
-            }
-            if (!existing) { // file was not existing in the first place
-                throw PythonOps.OSError(PythonExceptions._OSError.ERROR_FILE_NOT_FOUND, "The system cannot find the file specified", path, PythonExceptions._OSError.ERROR_FILE_NOT_FOUND);
-            }
-        }
 #endif
 
 #if FEATURE_PROCESS
@@ -1729,6 +1964,10 @@ namespace IronPython.Modules {
         private static readonly object _umaskKey = new object();
 
         public static int umask(CodeContext/*!*/ context, int mask) {
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
+                return umaskUnix(mask & 0x1FF);
+            }
+
             mask &= 0x180;
             object oldMask = context.LanguageContext.GetSetModuleState(_umaskKey, mask);
             if (oldMask == null) {
@@ -1790,16 +2029,19 @@ namespace IronPython.Modules {
                 return;
             }
 
+            var atime = DateTime.Now;
+            var mtime = DateTime.Now;
+            if (times != null) {
+                // outside the try so that timestamp errors aren't turned into an OSError
+                atime = new DateTime(PythonTime.TimestampToTicks(times[0]), DateTimeKind.Utc);
+                mtime = new DateTime(PythonTime.TimestampToTicks(times[1]), DateTimeKind.Utc);
+            }
+
             try {
                 // Create a DirectoryInfo or FileInfo depending on what it is
                 // Changing the times of a directory does not work with a FileInfo and v.v.
                 var fi = Directory.Exists(path) ? (FileSystemInfo)new DirectoryInfo(path) : new FileInfo(path);
-                var atime = DateTime.Now;
-                var mtime = DateTime.Now;
-                if (times != null) {
-                    atime = new DateTime(PythonTime.TimestampToTicks(Converter.ConvertToDouble(times[0])), DateTimeKind.Utc);
-                    mtime = new DateTime(PythonTime.TimestampToTicks(Converter.ConvertToDouble(times[1])), DateTimeKind.Utc);
-                } else if (ns != null) {
+                if (ns != null) {
                     const long epochDifferenceLong = 62135596800 * TimeSpan.TicksPerSecond;
                     atime = new DateTime(Converter.ConvertToInt64(ns[0]) / 100 + epochDifferenceLong, DateTimeKind.Utc);
                     mtime = new DateTime(Converter.ConvertToInt64(ns[1]) / 100 + epochDifferenceLong, DateTimeKind.Utc);
@@ -1870,13 +2112,15 @@ are defined in the signal module.")]
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ||
                 RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
                 killUnix(pid, sig);
-            } else {
-                if (PythonSignal.NativeSignal.GenerateConsoleCtrlEvent((uint)sig, (uint)pid)) return;
+            } else if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
+                if (PythonSignal.NativeWindowsSignal.GenerateConsoleCtrlEvent((uint)sig, (uint)pid)) return;
 
                 // If the calls to GenerateConsoleCtrlEvent didn't work, simply
                 // forcefully kill the process.
                 Process toKill = Process.GetProcessById(pid);
                 toKill.Kill();
+            } else {
+                throw new PlatformNotSupportedException();
             }
         }
 
@@ -2123,15 +2367,13 @@ the 'status' value."),
                 message = e.Message;
                 isWindowsError = true;
             } else if (e is UnauthorizedAccessException unauth) {
-                return RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ?
-                    GetWin32Error(PythonExceptions._OSError.ERROR_ACCESS_DENIED, filename) :
-                    GetOsError(PythonErrno.EACCES, filename);
+                return GetOsOrWinError(PythonErrno.EACCES, PythonExceptions._OSError.ERROR_ACCESS_DENIED, filename);
             } else {
                 var ioe = e as IOException;
                 Exception? pe = IOExceptionToPythonException(ioe, error, filename);
                 if (pe != null) return pe;
 
-                errorCode = System.Runtime.InteropServices.Marshal.GetHRForException(e);
+                errorCode = Marshal.GetHRForException(e);
 
                 if ((errorCode & ~0xfff) == (unchecked((int)0x80070000))) {
                     // Win32 HR, translate HR to Python error code if possible, otherwise
@@ -2181,6 +2423,17 @@ the 'status' value."),
         public const int W_OK = 2;
         public const int R_OK = 4;
 
+        [PythonHidden(PlatformsAttribute.PlatformFamily.Unix)]
+        public const int _LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x0100;
+        [PythonHidden(PlatformsAttribute.PlatformFamily.Unix)]
+        public const int _LOAD_LIBRARY_SEARCH_DEFAULT_DIRS = 0x1000;
+        [PythonHidden(PlatformsAttribute.PlatformFamily.Unix)]
+        public const int _LOAD_LIBRARY_SEARCH_APPLICATION_DIR = 0x0200;
+        [PythonHidden(PlatformsAttribute.PlatformFamily.Unix)]
+        public const int _LOAD_LIBRARY_SEARCH_USER_DIRS = 0x0400;
+        [PythonHidden(PlatformsAttribute.PlatformFamily.Unix)]
+        public const int _LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x0800;
+
         private static void addBase(IEnumerable<string> files, PythonList ret) {
             foreach (string file in files) {
                 ret.AddNoLock(Path.GetFileName(file));
@@ -2218,7 +2471,7 @@ the 'status' value."),
             if (!TryGetExecutableCommand(command, out baseCommand, out args)) {
                 if (!TryGetShellCommand(command, out baseCommand, out args)) {
                     if (throwException) {
-                        throw PythonOps.WindowsError("The system can not find command '{0}'", command);
+                        throw PythonOps.OSError("The system can not find command '{0}'", command);
                     } else {
                         return null;
                     }
@@ -2267,7 +2520,7 @@ the 'status' value."),
 
             // TODO: need revisit
             string sysdir = System.Environment.GetFolderPath(System.Environment.SpecialFolder.System);
-            foreach (string suffix in new string[] { string.Empty, ".com", ".exe", "cmd", ".bat" }) {
+            foreach (string suffix in (string[])[string.Empty, ..ExecutableExtensions]) {
                 fullpath = Path.Combine(sysdir, baseCommand + suffix);
                 if (File.Exists(fullpath)) {
                     baseCommand = fullpath;
@@ -2295,18 +2548,20 @@ the 'status' value."),
 
 #endif
 
-        private static Exception DirectoryExistsError(string? filename) {
-#if FEATURE_NATIVE
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
-                return GetWin32Error(PythonExceptions._OSError.ERROR_ALREADY_EXISTS, filename);
-            }
-#endif
-            return GetOsError(PythonErrno.EEXIST, filename);
-        }
-
+        private static Exception DirectoryExistsError(string? filename)
+            => GetOsOrWinError(PythonErrno.EEXIST, PythonExceptions._OSError.ERROR_ALREADY_EXISTS, filename);
 
         internal static Exception GetOsError(int errno, string? filename = null, string? filename2 = null)
             => PythonOps.OSError(errno, strerror(errno), filename, null, filename2);
+
+        internal static Exception GetOsOrWinError(int errno, int winerror, string? filename = null, string? filename2 = null) {
+#if FEATURE_NATIVE
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
+                return GetWin32Error(winerror, filename, filename2);
+            }
+#endif
+            return PythonOps.OSError(errno, strerror(errno), filename, null, filename2);
+        }
 
 #if FEATURE_NATIVE || FEATURE_CTYPES
 
@@ -2383,7 +2638,7 @@ the 'status' value."),
         }
 
         private static void VerifyPath(string path, string functionName, string argName) {
-            if (path.IndexOf((char)0) != -1) throw PythonOps.ValueError($"{functionName}: embedded null character in {argName}");
+            if (path.Contains((char)0)) throw PythonOps.ValueError($"{functionName}: embedded null character in {argName}");
         }
 
         [SupportedOSPlatform("windows")]

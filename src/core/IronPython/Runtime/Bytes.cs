@@ -375,7 +375,7 @@ namespace IronPython.Runtime {
             return PythonTypeOps.CallParams(context, cls, new Bytes(hex));
         }
 
-        public string hex() => ToHex(_bytes.AsSpan()); // new in CPython 3.5
+        public string hex() => ToHex(_bytes); // new in CPython 3.5
 
         internal static string ToHex(ReadOnlySpan<byte> bytes) {
             if (bytes.Length == 0) return string.Empty;
@@ -385,6 +385,51 @@ namespace IronPython.Runtime {
                 builder.Append(ToAscii(b >> 4));
                 builder.Append(ToAscii(b & 0xf));
             }
+            return builder.ToString();
+
+            static char ToAscii(int b) {
+                return (char)(b < 10 ? '0' + b : 'a' + (b - 10));
+            }
+        }
+
+        // new in CPython 3.8
+        public string hex([NotNone] string sep, int bytes_per_sep = 1) {
+            if (sep.Length != 1) throw PythonOps.ValueError($"{nameof(sep)} must be length 1");
+            return ToHex(_bytes, sep[0], bytes_per_sep);
+        }
+
+        // new in CPython 3.8
+        public string hex([BytesLike, NotNone] IList<byte> sep, int bytes_per_sep = 1) {
+            if (sep.Count != 1) throw PythonOps.ValueError($"{nameof(sep)} must be length 1");
+            return ToHex(_bytes, (char)sep[0], bytes_per_sep);
+        }
+
+        internal static string ToHex(ReadOnlySpan<byte> bytes, char sep, int bytes_per_sep) {
+            if (sep >= 0x80) throw PythonOps.ValueError($"{nameof(sep)} must be ASCII");
+            if (bytes.Length == 0) return string.Empty;
+            if (bytes_per_sep == 0) return ToHex(bytes);
+
+            int sepLoc;
+            if (bytes_per_sep < 0) {
+                bytes_per_sep = -bytes_per_sep;
+                sepLoc = 0;
+            } else {
+                sepLoc = bytes_per_sep - bytes.Length % bytes_per_sep;
+                if (sepLoc == bytes_per_sep) sepLoc = 0;
+            }
+
+            var builder = new StringBuilder(bytes.Length * 2 + (bytes.Length - 1) / bytes_per_sep);
+            foreach (var b in bytes) {
+                if (sepLoc == bytes_per_sep) {
+                    builder.Append(sep);
+                    sepLoc = 1;
+                } else {
+                    sepLoc++;
+                }
+                builder.Append(ToAscii(b >> 4));
+                builder.Append(ToAscii(b & 0xf));
+            }
+            Debug.Assert(builder.Length == bytes.Length * 2 + (bytes.Length - 1) / bytes_per_sep);
             return builder.ToString();
 
             static char ToAscii(int b) {
@@ -435,6 +480,9 @@ namespace IronPython.Runtime {
 
         public bool isalpha() => _bytes.IsLetter();
 
+        // new in Python 3.7
+        public bool isascii() => _bytes.IsAscii();
+
         public bool isdigit() => _bytes.IsDigit();
 
         public bool islower() => _bytes.IsLower();
@@ -456,8 +504,8 @@ namespace IronPython.Runtime {
         /// in the sequence seq. The separator between elements is the
         /// string providing this method
         /// </summary>
-        public Bytes join(object? iterable) {
-            IEnumerator seq = PythonOps.GetEnumerator(iterable);
+        public Bytes join(CodeContext context, object? iterable) {
+            IEnumerator seq = PythonOps.GetEnumerator(context, iterable);
             if (!seq.MoveNext()) {
                 return Empty;
             }
@@ -1029,9 +1077,9 @@ namespace IronPython.Runtime {
 
         #region Implementation Details
 
-        internal ReadOnlyMemory<byte> AsMemory() => _bytes.AsMemory();
+        internal ReadOnlyMemory<byte> AsMemory() => _bytes;
 
-        internal ReadOnlySpan<byte> AsSpan() => _bytes.AsSpan();
+        internal ReadOnlySpan<byte> AsSpan() => _bytes;
 
         internal static bool TryInvokeBytesOperator(CodeContext context, object? obj, [NotNullWhen(true)] out Bytes? bytes) {
             if (PythonTypeOps.TryInvokeUnaryOperator(context, obj, "__bytes__", out object? res)) {

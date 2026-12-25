@@ -15,6 +15,8 @@ using System.Text;
 using IronPython.Runtime;
 using IronPython.Runtime.Operations;
 
+using Microsoft.Win32.SafeHandles;
+
 [assembly: PythonModule("_winapi", typeof(IronPython.Modules.PythonWinApi), PlatformsAttribute.PlatformFamily.Windows)]
 namespace IronPython.Modules {
     [SupportedOSPlatform("windows")]
@@ -22,8 +24,6 @@ namespace IronPython.Modules {
         #region Public API
 
         public static object? ConnectNamedPipe(BigInteger handle, bool overlapped = false) {
-            if (overlapped) throw new NotImplementedException();
-
             if (overlapped) {
                 throw new NotImplementedException();
             }
@@ -113,11 +113,11 @@ namespace IronPython.Modules {
             tSecSA.nLength = Marshal.SizeOf(tSecSA);
 
             if (proc_attrs != null) {
-                /* If pSec paseed in from Python is not NULL 
+                /* If pSec passed in from Python is not NULL
                  * there needs to be some conversion done here...*/
             }
             if (thread_attrs != null) {
-                /* If tSec paseed in from Python is not NULL 
+                /* If tSec passed in from Python is not NULL
                  * there needs to be some conversion done here...*/
             }
 
@@ -171,7 +171,7 @@ namespace IronPython.Modules {
             int desired_access,
             bool inherit_handle,
             object? DUPLICATE_SAME_ACCESS) {
-            
+
             IntPtr currentProcessIntPtr = new IntPtr((long)source_process_handle);
             IntPtr handleIntPtr = new IntPtr((long)source_handle);
             IntPtr currentProcess2IntPtr = new IntPtr((long)target_process_handle);
@@ -232,6 +232,16 @@ namespace IronPython.Modules {
 
         public static int WaitForSingleObject(BigInteger handle, int dwMilliseconds) {
             return WaitForSingleObjectPI(new IntPtr((long)handle), dwMilliseconds);
+        }
+
+        public static void SetNamedPipeHandleState(BigInteger named_pipe, object? mode, object? max_collection_count, object? collect_data_timeout) {
+            if (max_collection_count is not null) throw new NotImplementedException();
+            if (collect_data_timeout is not null) throw new NotImplementedException();
+            var pipeHandle = new SafePipeHandle(new IntPtr((long)named_pipe), false);
+            int m = Converter.ConvertToInt32(mode);
+            var result = Interop.Kernel32.SetNamedPipeHandleState(pipeHandle, ref m, IntPtr.Zero, IntPtr.Zero);
+
+            if (!result) throw PythonNT.GetLastWin32Error();
         }
 
         #endregion
@@ -396,6 +406,16 @@ namespace IronPython.Modules {
         public const int WAIT_ABANDONED_0 = 0x80;
         public const int WAIT_OBJECT_0 = 0x0;
         public const int WAIT_TIMEOUT = 0x102;
+        public const int ABOVE_NORMAL_PRIORITY_CLASS = 0x8000;
+        public const int BELOW_NORMAL_PRIORITY_CLASS = 0x4000;
+        public const int HIGH_PRIORITY_CLASS = 0x80;
+        public const int IDLE_PRIORITY_CLASS = 0x40;
+        public const int NORMAL_PRIORITY_CLASS = 0x20;
+        public const int REALTIME_PRIORITY_CLASS = 0x100;
+        public const int CREATE_NO_WINDOW = 0x8000000;
+        public const int DETACHED_PROCESS = 8;
+        public const int CREATE_DEFAULT_ERROR_MODE = 0x4000000;
+        public const int CREATE_BREAKAWAY_FROM_JOB = 0x1000000;
 
         #endregion
     }

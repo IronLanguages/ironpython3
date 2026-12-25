@@ -34,13 +34,7 @@ namespace IronPython.Runtime {
 
         private static bool TryFetchUnicode(string name, [NotNullWhen(true)] out string? val) {
             Modules.unicodedata.EnsureInitialized();
-            try {
-                val = Modules.unicodedata.lookup(name);
-                return true;
-            } catch (KeyNotFoundException) {
-                val = default;
-                return false;
-            }
+            return Modules.unicodedata.TryLookup(name, out val);
         }
 
 #nullable restore
@@ -219,7 +213,7 @@ namespace IronPython.Runtime {
 #nullable enable
 
         private static bool TryParseExpression(Parser parser, ReadOnlySpan<char> data, [NotNullWhen(true)] out Expression? expression, [NotNullWhen(false)] out string? error) {
-            if (data.TrimStart(" \t\f\r\n".AsSpan()).Length == 0) {
+            if (data.TrimStart(" \t\f\r\n").Length == 0) {
                 expression = null;
                 error = "f-string: empty expression not allowed";
                 return false;
@@ -649,7 +643,7 @@ namespace IronPython.Runtime {
         }
 
         public static object ParseInteger(string text, int b) {
-            if (TryParseInteger(text.AsSpan(), b, false, out object val)) {
+            if (TryParseInteger(text, b, false, out object val)) {
                 return val;
             }
             throw new ValueErrorException($"invalid literal with base {b}: {text}");
@@ -870,7 +864,7 @@ namespace IronPython.Runtime {
         }
 
         private static double ParseFloatNoCatch(string text, bool replaceUnicode = true) {
-            string s = replaceUnicode ? ReplaceUnicodeCharacters(text) : text;
+            string s = RemoveUnderscores(replaceUnicode ? ReplaceUnicodeCharacters(text) : text);
             switch (s.ToLowerAsciiTriggered().lstrip()) {
                 case "nan":
                 case "+nan":
@@ -894,6 +888,29 @@ namespace IronPython.Runtime {
                     }
                     return (res == 0.0 && text.lstrip().StartsWith('-')) ? DoubleOps.NegativeZero : res;
             }
+        }
+
+        /// <summary>
+        /// Removes the underscores separating digits (PEP 515). Throws a <see cref="FormatException"/>
+        /// if an underscore is not between two digits.
+        /// </summary>
+        private static string RemoveUnderscores(string text) {
+            if (text.IndexOf('_') < 0) return text;
+
+            var sb = new StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++) {
+                char ch = text[i];
+                if (ch == '_') {
+                    if (i == 0 || i == text.Length - 1 || !IsDigit(text[i - 1]) || !IsDigit(text[i + 1])) {
+                        throw new FormatException();
+                    }
+                    continue;
+                }
+                sb.Append(ch);
+            }
+            return sb.ToString();
+
+            static bool IsDigit(char ch) => ch >= '0' && ch <= '9';
         }
 
         private static string ReplaceUnicodeCharacters(string text) {
@@ -933,7 +950,7 @@ namespace IronPython.Runtime {
 
             text = text.Trim();
 
-            if (string.IsNullOrEmpty(text) || text.IndexOf(' ') != -1) {
+            if (string.IsNullOrEmpty(text) || text.Contains(' ')) {
                 throw ExnMalformed();
             }
 
@@ -977,7 +994,7 @@ namespace IronPython.Runtime {
         public static Complex ParseImaginary(string text) {
             try {
                 return MathUtils.MakeImaginary(double.Parse(
-                    text.Substring(0, text.Length - 1),
+                    RemoveUnderscores(text.Substring(0, text.Length - 1)),
                     System.Globalization.CultureInfo.InvariantCulture.NumberFormat
                     ));
             } catch (OverflowException) {

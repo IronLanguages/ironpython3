@@ -66,7 +66,7 @@ namespace IronPython.Modules {
                 stmt = _ast.stmt.RevertStmts(interactive.body);
                 printExpression = true;
             } else
-                throw PythonOps.TypeError("unsupported type of AST: {0}", (source.GetType()));
+                throw PythonOps.TypeError("unsupported type of AST: {0}", source.GetType());
 
             return new PythonAst(stmt, false, ModuleOptions.ExecOrEvalCode, printExpression, compilerContext, Array.Empty<int>());
         }
@@ -231,6 +231,8 @@ namespace IronPython.Modules {
                     GlobalStatement s => new Global(s),
                     NonlocalStatement s => new Nonlocal(s),
                     ClassDefinition s => new ClassDef(s),
+                    AsyncForStatement s => new AsyncFor(s),
+                    AsyncWithStatement s => new AsyncWith(s),
                     BreakStatement _ => new Break(),
                     ContinueStatement _ => new Continue(),
                     EmptyStatement _ => new Pass(),
@@ -295,6 +297,7 @@ namespace IronPython.Modules {
                     MemberExpression x => new Attribute(x, ctx),
                     YieldExpression x => new Yield(x),
                     YieldFromExpression x => new YieldFrom(x),
+                    AwaitExpression x => new Await(x),
                     ConditionalExpression x => new IfExp(x),
                     IndexExpression x => new Subscript(x, ctx),
                     SetExpression x => new Set(x),
@@ -303,6 +306,7 @@ namespace IronPython.Modules {
                     StarredExpression x => new Starred(x, ctx),
                     JoinedStringExpression x => new JoinedStr(x),
                     FormattedValueExpression x => new FormattedValue(x),
+                    NamedExpression x => new NamedExpr(x),
                     _ => throw new ArgumentTypeException("Unexpected expression type: " + expr.GetType()),
                 };
                 if (expr is ParenthesisExpression) return ast; // don't overwrite the source loc
@@ -996,6 +1000,11 @@ namespace IronPython.Modules {
             }
 
             internal override AstExpression Revert() {
+                if (values.Count < 2) throw PythonOps.ValueError($"{nameof(BoolOp)} with less than 2 values");
+                foreach (var val in values) {
+                    if (val is null) throw PythonOps.ValueError("None disallowed in expression list");
+                }
+
                 if (op == And.Instance || op is And) {
                     AndExpression ae = new AndExpression(
                         expr.Revert(values[0]),
@@ -1658,7 +1667,7 @@ namespace IronPython.Modules {
 
             // given following generator: (a for b in c for d in e for f in g)
             // PythonAST (Iron) Representation looks like this:
-            //             
+            //
             // Iterable
             //  NameExpression c
             //
@@ -1679,8 +1688,8 @@ namespace IronPython.Modules {
             //            NameExpression a
             //
             // and corresponding ast (implementation agnostic) looks like this:
-            //        ('Expression', ('GeneratorExp', (1, 1), 
-            //            ('Name', (1, 1), 'a', ('Load',)), 
+            //        ('Expression', ('GeneratorExp', (1, 1),
+            //            ('Name', (1, 1), 'a', ('Load',)),
             //            [('comprehension', ('Name', (1, 7), 'b', ('Store',)), ('Name', (1, 12), 'c', ('Load',)), []),
             //             ('comprehension', ('Name', (1, 18), 'd', ('Store',)), ('Name', (1, 23), 'e', ('Load',)), []),
             //             ('comprehension', ('Name', (1, 29), 'f', ('Store',)), ('Name', (1, 34), 'g', ('Load',)), [])
@@ -1748,8 +1757,10 @@ namespace IronPython.Modules {
                 } while (comprehensionIdx >= 0);
                 ((ForStatement)stmt).List = new NameExpression(generatorFnArgName);
                 Parameter parameter = new Parameter(generatorFnArgName, 0);
-                FunctionDefinition functionDefinition = new FunctionDefinition(generatorFnName, new Parameter[] { parameter }, stmt);
-                functionDefinition.IsGenerator = true;
+                FunctionDefinition functionDefinition = new(generatorFnName, [parameter], stmt) {
+                    IsGenerator = true,
+                    IsGeneratorExpression = true
+                };
                 return new GeneratorExpression(functionDefinition, list);
             }
 
@@ -2104,7 +2115,7 @@ namespace IronPython.Modules {
                     // What should be sufficient is:
                     // _body = ((Expr)statement).value;
                     // but, AST comes with trees containing twice YieldExpression.
-                    // For: 
+                    // For:
                     //   lambda x: (yield x)
                     // it comes back with:
                     //
@@ -2331,6 +2342,40 @@ namespace IronPython.Modules {
         }
 
         [PythonType]
+        public class NamedExpr : expr {
+            public NamedExpr() {
+                _fields = PythonTuple.MakeTuple([nameof(target), nameof(value)]);
+            }
+
+            public NamedExpr(expr target, expr value, [Optional] int? lineno, [Optional] int? col_offset)
+                : this() {
+                this.target = target;
+                this.value = value;
+                _lineno = lineno;
+                _col_offset = col_offset;
+            }
+
+            public NamedExpr(expr target, expr value)
+                : this(target, value, null, null) { }
+
+            internal NamedExpr(NamedExpression expr)
+                : this() {
+                target = Convert(expr.Target, Store.Instance);
+                value = Convert(expr.Value);
+            }
+
+            internal override AstExpression Revert() {
+                if (target is not Name)
+                    throw PythonOps.TypeError("NamedExpr target must be a Name");
+                return new NamedExpression((NameExpression)Revert(target), Revert(value));
+            }
+
+            public expr target { get; set; }
+
+            public expr value { get; set; }
+        }
+
+        [PythonType]
         public class Nonlocal : stmt {
             public Nonlocal() {
                 _fields = PythonTuple.MakeTuple(new[] { nameof(names), });
@@ -2524,8 +2569,9 @@ namespace IronPython.Modules {
             internal override AstExpression Revert() {
                 AstExpression[] e = new AstExpression[elts.Count];
                 int i = 0;
-                foreach (expr el in elts)
-                    e[i++] = expr.Revert(el);
+                foreach (expr el in elts) {
+                    e[i++] = expr.Revert(el) ?? throw PythonOps.ValueError("None disallowed in expression list");
+                }
                 return new SetExpression(e);
             }
 
@@ -3035,6 +3081,108 @@ namespace IronPython.Modules {
             }
 
             public expr value { get; set; }
+        }
+
+        [PythonType]
+        public class Await : expr {
+            public Await() {
+                _fields = PythonTuple.MakeTuple(new[] { nameof(value), });
+            }
+
+            public Await([Optional] expr value, [Optional] int? lineno, [Optional] int? col_offset)
+                : this() {
+                this.value = value;
+                _lineno = lineno;
+                _col_offset = col_offset;
+            }
+
+            internal Await(AwaitExpression expr)
+                : this() {
+                value = Convert(expr.Expression);
+            }
+
+            internal override AstExpression Revert() {
+                _containsYield = true;
+                return new AwaitExpression(expr.Revert(value));
+            }
+
+            public expr value { get; set; }
+        }
+
+        [PythonType]
+        public class AsyncFor : stmt {
+            public AsyncFor() {
+                _fields = PythonTuple.MakeTuple(new[] { nameof(target), nameof(iter), nameof(body), nameof(orelse) });
+            }
+
+            public AsyncFor(expr target, expr iter, PythonList body, [Optional] PythonList orelse,
+               [Optional] int? lineno, [Optional] int? col_offset)
+                : this() {
+                this.target = target;
+                this.iter = iter;
+                this.body = body;
+                if (null == orelse)
+                    this.orelse = new PythonList();
+                else
+                    this.orelse = orelse;
+                _lineno = lineno;
+                _col_offset = col_offset;
+            }
+
+            internal AsyncFor(AsyncForStatement stmt)
+                : this() {
+                target = Convert(stmt.Left, Store.Instance);
+                iter = Convert(stmt.List);
+                body = ConvertStatements(stmt.Body);
+                orelse = ConvertStatements(stmt.Else, true);
+            }
+
+            internal override Statement Revert() {
+                return new AsyncForStatement(expr.Revert(target), expr.Revert(iter), RevertStmts(body), RevertStmts(orelse));
+            }
+
+            public expr target { get; set; }
+
+            public expr iter { get; set; }
+
+            public PythonList body { get; set; }
+
+            public PythonList orelse { get; set; }
+        }
+
+        [PythonType]
+        public class AsyncWith : stmt {
+            public AsyncWith() {
+                _fields = PythonTuple.MakeTuple(new[] { nameof(items), nameof(body) });
+            }
+
+            public AsyncWith(PythonList items, PythonList body,
+                [Optional] int? lineno, [Optional] int? col_offset)
+                : this() {
+                this.items = items;
+                this.body = body;
+                _lineno = lineno;
+                _col_offset = col_offset;
+            }
+
+            internal AsyncWith(AsyncWithStatement with)
+                : this() {
+                items = new PythonList(1);
+                items.AddNoLock(new withitem(Convert(with.ContextManager), with.Variable == null ? null : Convert(with.Variable, Store.Instance)));
+                body = ConvertStatements(with.Body);
+            }
+
+            internal override Statement Revert() {
+                Statement statement = RevertStmts(this.body);
+                foreach (withitem item in items) {
+                    statement = new AsyncWithStatement(expr.Revert(item.context_expr), expr.Revert(item.optional_vars), statement);
+                }
+                return statement;
+            }
+
+            public PythonList items { get; set; }
+
+            public PythonList body { get; set; }
         }
     }
 }

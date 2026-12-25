@@ -20,6 +20,7 @@ namespace IronPython.Compiler.Ast {
 
         public SetExpression(params Expression[] items) {
             ContractUtils.RequiresNotNull(items, nameof(items));
+            ContractUtils.RequiresNotNullItems(items, nameof(items));
 
             _items = items;
         }
@@ -42,7 +43,7 @@ namespace IronPython.Compiler.Ast {
             );
         }
 
-        internal override string CheckAssign() => "can't assign to literal";
+        public override string NodeName => "literal";
 
         public override void Walk(PythonWalker walker) {
             if (walker.Walk(this)) {

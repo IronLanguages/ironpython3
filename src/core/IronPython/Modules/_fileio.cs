@@ -69,7 +69,8 @@ namespace IronPython.Modules {
 
                 this.mode = streams.WriteStream.CanWrite ? streams.ReadStream.CanRead ? "w+" : "w" : "r";
                 _streams = streams;
-                _closefd = !streams.IsConsoleStream();
+                // As in CPython, sys.stdin, sys.stdout and sys.stderr never close their file descriptor, even if redirected
+                _closefd = !streams.IsStandardIOStream();
             }
 
 
@@ -166,7 +167,7 @@ namespace IronPython.Modules {
                         }
                     }
                 } else {  // opener is not null
-                    object? fdobj = PythonOps.CallWithContext(context, opener, name, flags);
+                    object? fdobj = PythonCalls.Call(context, opener, name, flags);
                     if (fdobj is int fd) {
                         if (fd < 0) {
                             throw PythonOps.ValueError("opener returned {0}", fd);
@@ -455,6 +456,11 @@ namespace IronPython.Modules {
 
                 long ofs = checked((long)offset);
 
+                if (ofs == 0 && origin == SeekOrigin.Current) {
+                    // on .NET Framework, Seek always makes a system call, Position only if the handle is exposed
+                    return _streams.ReadStream.Position;
+                }
+
                 if (ofs < 0 && ClrModule.IsMono && origin == SeekOrigin.Current) {
                     // Mono does not support negative offsets with SeekOrigin.Current
                     // so we need to calculate the absolute offset
@@ -611,10 +617,5 @@ namespace IronPython.Modules {
 
             #endregion
         }
-
-#if !NETCOREAPP
-        private static bool Contains(this string str, char value)
-            => str.IndexOf(value) != -1;
-#endif
     }
 }

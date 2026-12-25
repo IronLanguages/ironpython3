@@ -2,6 +2,8 @@
 // The .NET Foundation licenses this file to you under the Apache 2.0 License.
 // See the LICENSE file in the project root for more information.
 
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 
@@ -113,7 +115,7 @@ namespace IronPython.Hosting {
         /// Given a ScriptRuntime gets the ScriptEngine for IronPython.
         /// </summary>
         public static ScriptEngine/*!*/ GetEngine(ScriptRuntime/*!*/ runtime) {
-            return runtime.GetEngineByTypeName(typeof(PythonContext).AssemblyQualifiedName);
+            return runtime.GetEngineByTypeName(GetPythonAssemblyName());
         }
 
         /// <summary>
@@ -198,11 +200,11 @@ namespace IronPython.Hosting {
         /// </summary>
         /// <param name="scope"></param>
         /// <param name="moduleName"></param>
-        public static void ImportModule (this ScriptScope/*!*/ scope, string/*!*/ moduleName) {
-            ContractUtils.RequiresNotNull (scope, nameof(scope));
-            ContractUtils.RequiresNotNull (moduleName, nameof(moduleName));
+        public static void ImportModule(this ScriptScope/*!*/ scope, string/*!*/ moduleName) {
+            ContractUtils.RequiresNotNull(scope, nameof(scope));
+            ContractUtils.RequiresNotNull(moduleName, nameof(moduleName));
 
-            scope.SetVariable (moduleName, scope.Engine.ImportModule (moduleName));
+            scope.SetVariable(moduleName, scope.Engine.ImportModule(moduleName));
         }
 
         /// <summary>
@@ -270,12 +272,12 @@ namespace IronPython.Hosting {
         /// 
         /// The ScriptRuntimeSetup object can then be additional configured and used to create a ScriptRuntime.
         /// </summary>
-        public static ScriptRuntimeSetup/*!*/ CreateRuntimeSetup(IDictionary<string, object> options) {
+        public static ScriptRuntimeSetup/*!*/ CreateRuntimeSetup(IDictionary<string, object>? options) {
             ScriptRuntimeSetup setup = new ScriptRuntimeSetup();
             setup.LanguageSetups.Add(CreateLanguageSetup(options));
 
             if (options != null) {
-                object value;
+                object? value;
                 if (options.TryGetValue("Debug", out value) &&
                     value is bool &&
                     (bool)value) {
@@ -298,9 +300,9 @@ namespace IronPython.Hosting {
         /// The LanguageSetup object can be used with other LanguageSetup objects from other languages to
         /// configure a ScriptRuntimeSetup object.
         /// </summary>
-        public static LanguageSetup/*!*/ CreateLanguageSetup(IDictionary<string, object> options) {
+        public static LanguageSetup/*!*/ CreateLanguageSetup(IDictionary<string, object>? options) {
             var setup = new LanguageSetup(
-                typeof(PythonContext).AssemblyQualifiedName,
+                GetPythonAssemblyName(),
                 PythonContext.IronPythonDisplayName,
                 PythonContext.IronPythonNames.Split(';'),
                 PythonContext.IronPythonFileExtensions.Split(';')
@@ -356,11 +358,16 @@ namespace IronPython.Hosting {
         #region Private helpers
 
         private static PythonService/*!*/ GetPythonService(ScriptEngine/*!*/ engine) {
-            return engine.GetService<PythonService>(engine);
+            return engine.GetService<PythonService>(engine)!;  // not null since PythonContext.GetService<PythonService> override will create/return the service if it doesn't exist
         }
 
         private static PythonContext/*!*/ GetPythonContext(ScriptEngine/*!*/ engine) {
-            return HostingHelpers.GetLanguageContext(engine) as PythonContext;
+            return (PythonContext)HostingHelpers.GetLanguageContext(engine);
+        }
+
+        private static string GetPythonAssemblyName() {
+            return typeof(PythonContext).AssemblyQualifiedName
+                ?? throw new InvalidOperationException($"Could not get assembly qualified name for {nameof(PythonContext)}.");
         }
 
         #endregion

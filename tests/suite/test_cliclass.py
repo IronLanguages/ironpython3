@@ -4,11 +4,14 @@
 
 import sys
 import unittest
-from iptest import IronPythonTestCase, is_cli, is_debug, is_mono, is_net70, is_net80, is_netcoreapp, is_netcoreapp21, is_posix, big, run_test, skipUnlessIronPython
+from iptest import IronPythonTestCase, is_cli, is_debug, is_mono, is_net70_or_greater, is_netcoreapp, is_posix, is_arm64, big, run_test, skipUnlessIronPython
+from iptest.ipunittest import load_ironpython_test
 
 if is_cli:
     import clr
     import System
+
+    load_ironpython_test()
 
 @skipUnlessIronPython()
 class CliClassTestCase(IronPythonTestCase):
@@ -19,11 +22,6 @@ class CliClassTestCase(IronPythonTestCase):
             warnings.simplefilter('always')
             result = callable(*args, **kwds)
             self.assertFalse(any(item.category == warning for item in warning_list))
-
-    def setUp(self):
-        super(CliClassTestCase, self).setUp()
-
-        self.load_iron_python_test()
 
     def test_inheritance(self):
         import System
@@ -458,6 +456,47 @@ class CliClassTestCase(IronPythonTestCase):
         else:
             self.fail("Unreachable code reached")
 
+    def test_type_descs_getter_raises(self):
+        from IronPythonTest import TypeDescTests
+        if is_netcoreapp:
+            clr.AddReference("System.ComponentModel.Primitives")
+
+        test = TypeDescTests()
+
+        class Model(object):
+            plain = 5
+
+            @property
+            def good(self):
+                return 7
+
+            @property
+            def raises(self):
+                raise ValueError("getter failed")
+
+        props = {p.Name: p for p in test.GetProperties(Model())}
+        self.assertEqual(props['raises'].PropertyType, System.Object)
+        self.assertEqual(props['good'].PropertyType, System.Int32)
+        self.assertEqual(props['plain'].PropertyType, System.Int32)
+        with self.assertRaises(ValueError):
+            props['raises'].GetValue(Model())
+
+        class Exits(object):
+            @property
+            def exits(self):
+                raise SystemExit(3)
+
+        with self.assertRaises(SystemExit):
+            test.GetProperties(Exits())
+
+        class Interrupts(object):
+            @property
+            def interrupts(self):
+                raise KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            test.GetProperties(Interrupts())
+
     def test_char(self):
         for x in range(256):
             c = System.Char.Parse(chr(x))
@@ -594,6 +633,26 @@ class CliClassTestCase(IronPythonTestCase):
         arr = System.Array[int]([0])
         self.assertEqual(repr(arr), str(arr))
         self.assertEqual(repr(System.Array[int]([0, 1])), 'Array[int]((0, 1))')
+
+    def test_array_ordering(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1822
+        # ordering comparisons are not supported on System.Array and should raise TypeError
+        # (not SystemError or ValueError), regardless of the contents and lengths of the arrays
+        a0 = System.Array[int]([0])
+        a1 = System.Array[int]([1])
+        a12 = System.Array[int]([1, 2])
+        empty = System.Array[int]([])
+        for x, y in [(a0, a1), (a1, a0), (a0, a0), (a0, a12), (a12, a0), (empty, a0), (a0, empty), (empty, empty),
+                     (a0, System.Array[System.Object]([1])), (a0, [1]), (a0, 1), (a0, None)]:
+            for op in ("<", "<=", ">", ">="):
+                with self.assertRaises(TypeError, msg="{!r} {} {!r}".format(x, op, y)):
+                    eval("x {} y".format(op))
+
+        # equality is unaffected
+        self.assertTrue(a0 == System.Array[int]([0]))
+        self.assertFalse(a0 == a1)
+        self.assertTrue(a0 != a1)
+        self.assertRaises(TypeError, sorted, [a1, a0])
 
 
     def test_strange_inheritance(self):
@@ -1087,7 +1146,6 @@ End Class""")
         self.assertRaisesPartialMessage(TypeError, 'System.Single', f)
         self.assertRaisesPartialMessage(TypeError, 'System.Version', g)
 
-    @unittest.skipIf(is_netcoreapp21, "TODO: figure out")
     def test_disposable(self):
         """classes implementing IDisposable should automatically support the with statement"""
         from IronPythonTest import DisposableTest
@@ -1199,9 +1257,14 @@ End Class""")
                 System.StringSplitOptions.RemoveEmptyEntries,
                 ]
 
-        if is_netcoreapp and not is_netcoreapp21 and not is_net80:
-            clr.AddReference("System.Text.Json")
-            data.append(System.Text.Json.JsonValueKind.Object) # byte-based enum
+        if is_cli:
+            # enum types
+            clr.AddReference("Microsoft.Scripting")
+            import Microsoft.Scripting
+            data.append(Microsoft.Scripting.Severity.Warning)  # different namespace than System
+            if is_netcoreapp:
+                clr.AddReference("System.Text.Json")
+                data.append(System.Text.Json.JsonValueKind.Object) # byte-based enum
 
         data.append(list(data))     # list of all the data..
         data.append(tuple(data))    # tuple of all the data...
@@ -1263,7 +1326,8 @@ End Class""")
         if hasattr(clr, "Deserialize"):
             self.assertRaises(ValueError, clr.Deserialize, "unknown", "foo")
 
-        if not is_net80:
+        if not is_netcoreapp:
+            # .NET Core does not support BinaryFormatter starting from .NET 8.0
             al = System.Collections.ArrayList()
             al.Add(2)
 
@@ -1429,7 +1493,7 @@ if not hasattr(A, 'Rank'):
         self.assertTrue('IndexOf' not in clr.Dir('abc'))
         self.assertTrue('IndexOf' in clr.DirClr('abc'))
 
-    @unittest.skipIf(is_net70 or is_net80, "TODO") # TODO: https://github.com/IronLanguages/ironpython3/issues/1485
+    @unittest.skipIf(is_net70_or_greater, "TODO") # TODO: https://github.com/IronLanguages/ironpython3/issues/1485
     def test_int32_bigint_equivalence(self):
         import math
 
@@ -1675,7 +1739,7 @@ if not hasattr(A, 'Rank'):
         def f():
             KeywordBase.SomeField = 42
 
-        self.assertRaises(ValueError, f)
+        self.assertRaisesMessage(AttributeError, "instance field 'SomeField' of 'KeywordBase' can only be assigned to through an instance, not a type", f)
 
     def test_event_validates_callable(self):
         from IronPythonTest import DelegateTest
@@ -1700,7 +1764,8 @@ if not hasattr(A, 'Rank'):
     def test_ctor_field_assign_conversions(self):
         from IronPythonTest.BinderTest import ValueTypeWithFields
         res = ValueTypeWithFields(Y=42)
-        res.Y = 42
+        with self.assertWarnsRegex(RuntimeWarning, 'may result in updating a copy'):
+            res.Y = 42
         self.assertEqual(ValueTypeWithFields(Y=42), res)
 
         class myint(int): pass
@@ -1755,6 +1820,9 @@ if not hasattr(A, 'Rank'):
         from iptest import clr_int_types, myint, myfloat
 
         val = 1 << 64
+        if is_mono and is_arm64:
+            # on Mono/ARM64, floating point rounding errors on ARM64 can cause 1 << 64 to fit in 64 bits
+            val += 10000
         for t in clr_int_types:
             self.assertRaises(OverflowError, t, val)
             self.assertRaises(OverflowError, t, str(val))
@@ -1881,21 +1949,18 @@ if not hasattr(A, 'Rank'):
         finally:
             os.unlink(fname)
 
-    @unittest.skipIf(is_netcoreapp21, "TODO: figure out")
-    def test_extension_methods(self):
-        import clr, os
-        if is_netcoreapp:
-            clr.AddReference('System.Linq')
-        else:
-            clr.AddReference('System.Core')
+def get_extension_method_test_cases():
+        import os
 
         test_cases = [
 """
 # add reference via type
-import clr
-from System.Linq import Enumerable
+@skipUnlessIronPython()
 class TheTestCase(IronPythonTestCase):
     def test_reference_via_type(self):
+        import clr
+        from System.Linq import Enumerable
+
         self.assertNotIn('Where', dir([]))
         clr.ImportExtensions(Enumerable)
         self.assertIn('Where', dir([]))
@@ -1903,10 +1968,12 @@ class TheTestCase(IronPythonTestCase):
 """,
 """
 # add reference via namespace
-import clr
-import System
+@skipUnlessIronPython()
 class TheTestCase(IronPythonTestCase):
     def test_reference_via_namespace(self):
+        import clr
+        import System
+
         self.assertNotIn('Where', dir([]))
         clr.ImportExtensions(System.Linq)
         self.assertIn('Where', dir([]))
@@ -1914,11 +1981,13 @@ class TheTestCase(IronPythonTestCase):
 """,
 """
 # add reference via namespace, add new namespace w/ more specific type
-import clr
-import System
-from IronPythonTest.ExtensionMethodTest import LinqCollision
+@skipUnlessIronPython()
 class TheTestCase(IronPythonTestCase):
     def test_namespace_reference(self):
+        import clr
+        import System
+        from IronPythonTest.ExtensionMethodTest import LinqCollision
+
         self.assertNotIn('Where', dir([]))
         clr.ImportExtensions(System.Linq)
         self.assertIn('Where', dir([]))
@@ -1928,7 +1997,6 @@ class TheTestCase(IronPythonTestCase):
 """,
 
 """
-import clr
 class UserType(object): pass
 class UserTypeWithValue(object):
     def __init__(self):
@@ -1940,13 +2008,15 @@ class UserTypeWithSlotsWithValue(object):
     def __init__(self):
         self.BaseClass = 100
 
+@skipUnlessIronPython()
 class TheTestCase(IronPythonTestCase):
     def test_user_type(self):
+        import clr
+
         self.assertRaises(AttributeError, lambda : UserType().BaseClass)
         self.assertRaises(AttributeError, lambda : UserTypeWithSlots().BaseClass)
         self.assertEqual(UserTypeWithValue().BaseClass, 200)
 
-        import clr
         from IronPythonTest.ExtensionMethodTest import ClassRelationship
         clr.ImportExtensions(ClassRelationship)
 
@@ -1969,13 +2039,14 @@ class TheTestCase(IronPythonTestCase):
         self.assertEqual(UserTypeWithValue().BaseClass, 200)
 """,
 """
-import clr
-import System
-from IronPythonTest.ExtensionMethodTest import ClassRelationship
-clr.ImportExtensions(ClassRelationship)
-
+@skipUnlessIronPython()
 class TheTestCase(IronPythonTestCase):
     def test_class_relationship(self):
+        import clr
+        import System
+        from IronPythonTest.ExtensionMethodTest import ClassRelationship
+        clr.ImportExtensions(ClassRelationship)
+
         self.assertEqual([].Interface(), 23)
         self.assertEqual([].GenericInterface(), 23)
         self.assertEqual([].GenericInterfaceAndMethod(), 23)
@@ -1989,12 +2060,6 @@ class TheTestCase(IronPythonTestCase):
         self.assertEqual(object().GenericMethod(), 23)
 """,
 """
-import clr
-import System
-from System import Linq
-
-clr.ImportExtensions(Linq)
-
 class Product(object):
     def __init__(self, cat, id, qtyOnHand ):
         self.Cat = cat
@@ -2002,8 +2067,15 @@ class Product(object):
         self.QtyOnHand = qtyOnHand
         self.Q = self.QtyOnHand
 
+@skipUnlessIronPython()
 class TheTestCase(IronPythonTestCase):
     def test_extension_method(self):
+        import clr
+        import System
+        from System import Linq
+
+        clr.ImportExtensions(Linq)
+
         products = [Product(prod[0], prod[1], prod[2]) for prod in
             (('DrillRod', 'DR123', 45), ('Flange', 'F423', 12), ('Gizmo', 'G9872', 214), ('Sprocket', 'S534', 42))]
 
@@ -2049,20 +2121,22 @@ class TheTestCase(IronPythonTestCase):
             try:
                 old_path = [x for x in sys.path]
                 sys.path.append('.')
-                with open(fname, 'w+') as f:
+                with open(fname, 'w') as f:
                     f.write('''
-from test import support
-from iptest import IronPythonTestCase
+from iptest import IronPythonTestCase, skipUnlessIronPython
 ''')
                     f.write(test_case)
-                    f.write('''
-
-support.run_unittest(TheTestCase)''')
 
                 __import__(temp_module)
+                yield sys.modules[temp_module].TheTestCase
                 del sys.modules[temp_module]
             finally:
                 os.unlink(fname)
                 sys.path = [x for x in old_path]
+
+def load_tests(loader, tests, pattern):
+    for test_case in get_extension_method_test_cases():
+        tests.addTests(loader.loadTestsFromTestCase(test_case))
+    return tests
 
 run_test(__name__)

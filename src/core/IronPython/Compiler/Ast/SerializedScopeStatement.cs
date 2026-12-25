@@ -25,6 +25,12 @@ namespace IronPython.Compiler.Ast {
         private readonly int _argCount;
         private readonly int _kwOnlyArgCount;
 
+        private string _qualifiedName;
+
+        internal override string QualifiedName => _qualifiedName ?? _name;
+
+        internal void SetQualifiedName(string qualifiedName) => _qualifiedName = qualifiedName;
+
         internal SerializedScopeStatement(string name, string[] parameterNames, int argCount, FunctionAttributes flags, int startIndex, int endIndex, string path, string[] freeVars, string[] names, string[] cellVars, string[] varNames) {
             _name = name;
             _filename = path;
@@ -82,6 +88,8 @@ namespace IronPython.Compiler.Ast {
         internal override FunctionAttributes Flags => _flags;
 
         internal override bool IsGlobal => true;
+
+        internal override bool HasLineNumber => false;
 
         internal override string[] ParameterNames => _parameterNames;
 

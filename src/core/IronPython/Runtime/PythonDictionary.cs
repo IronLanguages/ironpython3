@@ -19,7 +19,7 @@ using IronPython.Runtime.Types;
 namespace IronPython.Runtime {
 
     [PythonType("dict"), Serializable, DebuggerTypeProxy(typeof(DebugProxy)), DebuggerDisplay("Count = {Count}")]
-    public class PythonDictionary : IDictionary<object, object>, IDictionary,
+    public class PythonDictionary : IDictionary<object, object>, IDictionary, IReadOnlyDictionary<object, object>,
         ICodeFormattable, IStructuralEquatable {
         internal DictionaryStorage _storage;
 
@@ -166,6 +166,16 @@ namespace IronPython.Runtime {
             [PythonHidden]
             get { return values(); }
         }
+
+        #endregion
+
+        #region IReadOnlyDictionary<object, object> Members
+
+        // Keys and Values are implemented explicitly because the public properties
+        // return ICollection<object>, which does not match the interface signatures.
+        IEnumerable<object> IReadOnlyDictionary<object, object>.Keys => Keys;
+
+        IEnumerable<object> IReadOnlyDictionary<object, object>.Values => Values;
 
         #endregion
 
@@ -380,7 +390,7 @@ namespace IronPython.Runtime {
                     pyDict = new PythonDictionary();
                 }
 
-                IEnumerator i = PythonOps.GetEnumerator(o);
+                IEnumerator i = PythonOps.GetEnumerator(context, o);
                 while (i.MoveNext()) {
                     pyDict._storage.AddNoLock(ref pyDict._storage, i.Current, value);
                 }
@@ -394,14 +404,14 @@ namespace IronPython.Runtime {
 
             if (pyDict != null) {
                 // then store all the keys with their associated value
-                IEnumerator i = PythonOps.GetEnumerator(o);
+                IEnumerator i = PythonOps.GetEnumerator(context, o);
                 while (i.MoveNext()) {
                     pyDict[i.Current] = value;
                 }
             } else {
                 // slow path, cls.__new__ returned a user defined dictionary instead of a PythonDictionary.
                 PythonContext pc = context.LanguageContext;
-                IEnumerator i = PythonOps.GetEnumerator(o);
+                IEnumerator i = PythonOps.GetEnumerator(context, o);
                 while (i.MoveNext()) {
                     pc.SetIndex(dict, i.Current, value);
                 }
@@ -438,6 +448,11 @@ namespace IronPython.Runtime {
         }
 
         public virtual PythonDictionary copy(CodeContext/*!*/ context) {
+            if (TreatAsMapping) {
+                var res = new PythonDictionary();
+                DictionaryOps.update(context, res, this);
+                return res;
+            }
             return new PythonDictionary(_storage.Clone());
         }
 
@@ -678,10 +693,28 @@ namespace IronPython.Runtime {
             return _storage.TryRemoveValue(ref _storage, key, out value);
         }
 
+#nullable enable
+
+        private static PythonTypeSlot? _dictIterSlot;
+
         /// <summary>
         /// If __iter__ is overridden then we should treat the dict as a mapping.
         /// </summary>
-        internal bool TreatAsMapping => GetType() != typeof(PythonDictionary) && ((Func<object>)__iter__).Method.DeclaringType != typeof(PythonDictionary);
+        internal bool TreatAsMapping {
+            get {
+                if (this is not IPythonObject pyObj) return false;
+
+                var context = DefaultContext.Default;
+                if (_dictIterSlot is null) {
+                    TypeCache.Dict.TryResolveSlot(context, "__iter__", out _dictIterSlot);
+                }
+
+                return pyObj.PythonType.TryResolveSlot(context, "__iter__", out PythonTypeSlot? slot)
+                    && slot != _dictIterSlot;
+            }
+        }
+
+#nullable restore
 
         #region Debugger View
 
@@ -758,7 +791,7 @@ namespace IronPython.Runtime {
             bool res = _storage.Remove(key);
 
             if (key is string s) {
-                Environment.SetEnvironmentVariable(s, string.Empty);
+                Environment.SetEnvironmentVariable(s, null);
             }
 
             return res;
@@ -786,7 +819,7 @@ namespace IronPython.Runtime {
         public override void Clear(ref DictionaryStorage storage) {
             foreach (var x in GetItems()) {
                 if (x.Key is string key) {
-                    Environment.SetEnvironmentVariable(key, string.Empty);
+                    Environment.SetEnvironmentVariable(key, null);
                 }
             }
 
@@ -800,7 +833,7 @@ namespace IronPython.Runtime {
 #endif
 
     /// <summary>
-    /// Note: 
+    /// Note:
     ///   IEnumerator innerEnum = Dictionary&lt;K,V&gt;.KeysCollections.GetEnumerator();
     ///   innerEnum.MoveNext() will throw InvalidOperation even if the values get changed,
     ///   which is supported in python
@@ -859,7 +892,7 @@ namespace IronPython.Runtime {
     }
 
     /// <summary>
-    /// Note: 
+    /// Note:
     ///   IEnumerator innerEnum = Dictionary&lt;K,V&gt;.KeysCollections.GetEnumerator();
     ///   innerEnum.MoveNext() will throw InvalidOperation even if the values get changed,
     ///   which is supported in python
@@ -907,7 +940,7 @@ namespace IronPython.Runtime {
 
         public object __iter__() => this;
 
-        public int __len__() => _size - _pos - 1;
+        public int __length_hint__() => _size - _pos - 1;
 
         #region Pickling
 
@@ -921,7 +954,7 @@ namespace IronPython.Runtime {
     }
 
     /// <summary>
-    /// Note: 
+    /// Note:
     ///   IEnumerator innerEnum = Dictionary&lt;K,V&gt;.KeysCollections.GetEnumerator();
     ///   innerEnum.MoveNext() will throw InvalidOperation even if the values get changed,
     ///   which is supported in python
@@ -971,14 +1004,14 @@ namespace IronPython.Runtime {
 
         public object __iter__() => this;
 
-        public int __len__() => _size - _pos - 1;
+        public int __length_hint__() => _size - _pos - 1;
 
         #region Pickling
 
         public object __reduce__(CodeContext context) {
             object iter;
             context.TryLookupBuiltin("iter", out iter);
-            return PythonTuple.MakeTuple(iter, PythonTuple.MakeTuple(PythonList.FromArrayNoCopy(_dict.GetItems().Skip(_pos + 1).Select(x => x.Value).ToArray())));
+            return PythonTuple.MakeTuple(iter, PythonTuple.MakeTuple(PythonList.FromArrayNoCopy(_dict.GetItems().Skip(_pos + 1).Select(x => (object)PythonTuple.MakeTuple(x.Key, x.Value)).ToArray())));
         }
 
         #endregion
@@ -1053,6 +1086,7 @@ namespace IronPython.Runtime {
         #region ICodeFormattable Members
 
         public string __repr__(CodeContext context) {
+#if PYTHON_34
             StringBuilder res = new StringBuilder(20);
             res.Append("dict_values([");
             string comma = "";
@@ -1069,6 +1103,36 @@ namespace IronPython.Runtime {
             res.Append("])");
 
             return res.ToString();
+#else
+            List<object> infinite = PythonOps.GetAndCheckInfinite(this);
+            if (infinite == null) {
+                return "...";
+            }
+
+            int index = infinite.Count;
+            infinite.Add(this);
+            try {
+                StringBuilder res = new StringBuilder(20);
+                res.Append("dict_values([");
+                string comma = "";
+                foreach (object value in this) {
+                    res.Append(comma);
+                    comma = ", ";
+                    try {
+                        PythonOps.FunctionPushFrame(context.LanguageContext);
+                        res.Append(PythonOps.Repr(context, value));
+                    } finally {
+                        PythonOps.FunctionPopFrame();
+                    }
+                }
+                res.Append("])");
+
+                return res.ToString();
+            } finally {
+                Debug.Assert(index == infinite.Count - 1);
+                infinite.RemoveAt(index);
+            }
+#endif
         }
 
         #endregion
@@ -1772,6 +1836,7 @@ namespace IronPython.Runtime {
         #region ICodeFormattable Members
 
         public string __repr__(CodeContext context) {
+#if PYTHON_34
             StringBuilder res = new StringBuilder(20);
             res.Append("dict_items([");
             string comma = "";
@@ -1788,6 +1853,36 @@ namespace IronPython.Runtime {
             res.Append("])");
 
             return res.ToString();
+#else
+            List<object> infinite = PythonOps.GetAndCheckInfinite(this);
+            if (infinite == null) {
+                return "...";
+            }
+
+            int index = infinite.Count;
+            infinite.Add(this);
+            try {
+                StringBuilder res = new StringBuilder(20);
+                res.Append("dict_items([");
+                string comma = "";
+                foreach (object item in this) {
+                    res.Append(comma);
+                    comma = ", ";
+                    try {
+                        PythonOps.FunctionPushFrame(context.LanguageContext);
+                        res.Append(PythonOps.Repr(context, item));
+                    } finally {
+                        PythonOps.FunctionPopFrame();
+                    }
+                }
+                res.Append("])");
+
+                return res.ToString();
+            } finally {
+                Debug.Assert(index == infinite.Count - 1);
+                infinite.RemoveAt(index);
+            }
+#endif
         }
 
         #endregion

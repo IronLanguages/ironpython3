@@ -236,6 +236,18 @@ namespace IronPython.Compiler.Ast {
             _comprehension = comprehension;
         }
 
+        internal Comprehension Comprehension => _comprehension;
+
+        // A comprehension runs in the frame of the code that contains it.
+        internal override bool HasLineNumber => false;
+
+        public override string Name => _comprehension switch {
+            ListComprehension => "<listcomp>",
+            SetComprehension => "<setcomp>",
+            DictionaryComprehension => "<dictcomp>",
+            _ => base.Name,
+        };
+
         internal override bool ExposesLocalVariable(PythonVariable variable) {
             if (NeedsLocalsDictionary) {
                 return true;

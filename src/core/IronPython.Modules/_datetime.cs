@@ -54,13 +54,15 @@ namespace IronPython.Modules {
             }
 
             public timedelta(double days, double seconds, double microseconds, double milliseconds, double minutes, double hours, double weeks) {
-                double totalDays = weeks * 7 + days;
-                double totalSeconds = ((totalDays * 24 + hours) * 60 + minutes) * 60 + seconds;
+                double totalSeconds = (((weeks * 7 + days) * 24 + hours) * 60 + minutes) * 60 + seconds;
+                CheckDouble(totalSeconds);
 
                 double totalSecondsSharp = Math.Floor(totalSeconds);
                 double totalSecondsFloat = totalSeconds - totalSecondsSharp;
 
                 double totalMicroseconds = Math.Round(totalSecondsFloat * 1e6 + milliseconds * 1000 + microseconds);
+                CheckDouble(totalMicroseconds);
+
                 double otherSecondsFromMicroseconds = Math.Floor(totalMicroseconds / 1e6);
 
                 totalSecondsSharp += otherSecondsFromMicroseconds;
@@ -71,28 +73,45 @@ namespace IronPython.Modules {
                     totalMicroseconds += 1e6;
                 }
 
-                _days = (int)(totalSecondsSharp / SECONDSPERDAY);
-                _seconds = (int)(totalSecondsSharp - _days * SECONDSPERDAY);
+                _days = ToInt(totalSecondsSharp / SECONDSPERDAY);
+                _seconds = ToInt(totalSecondsSharp - _days * SECONDSPERDAY);
 
                 if (_seconds < 0) {
                     _days--;
                     _seconds += (int)SECONDSPERDAY;
                 }
-                _microseconds = (int)(totalMicroseconds);
+                _microseconds = ToInt(totalMicroseconds);
 
                 if (Math.Abs(_days) > MAXDAYS) {
                     throw PythonOps.OverflowError("days={0}; must have magnitude <= 999999999", _days);
                 }
+
+                static void CheckDouble(double d) {
+                    if (double.IsInfinity(d)) {
+                        throw PythonOps.OverflowError("cannot convert float infinity to integer");
+                    } else if (double.IsNaN(d)) {
+                        throw PythonOps.ValueError("cannot convert float NaN to integer");
+                    }
+                }
+
+                static int ToInt(double d) {
+                    if (Int32.MinValue <= d && d <= Int32.MaxValue) {
+                        return (int)d;
+                    } else {
+                        CheckDouble(d);
+                        return checked((int)d);
+                    }
+                }
             }
 
             public static timedelta __new__(CodeContext context, [NotNone] PythonType cls,
-                double days = 0D,
-                double seconds = 0D,
-                double microseconds = 0D,
-                double milliseconds = 0D,
-                double minutes = 0D,
-                double hours = 0D,
-                double weeks = 0D) {
+                double days = 0,
+                double seconds = 0,
+                double microseconds = 0,
+                double milliseconds = 0,
+                double minutes = 0,
+                double hours = 0,
+                double weeks = 0) {
                 if (cls == DynamicHelpers.GetPythonTypeFromType(typeof(timedelta))) {
                     return new timedelta(days, seconds, microseconds, milliseconds, minutes, hours, weeks);
                 } else {
@@ -285,6 +304,34 @@ namespace IronPython.Modules {
             #endregion
         }
 
+        /// <summary>
+        /// Appends the time in ISO format, with the terms selected by <paramref name="timespec"/>.
+        /// </summary>
+        internal static void FormatTime(StringBuilder sb, int hour, int minute, int second, int microsecond, string timespec) {
+            switch (timespec) {
+                case "auto":
+                    if (microsecond != 0) goto case "microseconds";
+                    goto case "seconds";
+                case "hours":
+                    sb.AppendFormat("{0:d2}", hour);
+                    break;
+                case "minutes":
+                    sb.AppendFormat("{0:d2}:{1:d2}", hour, minute);
+                    break;
+                case "seconds":
+                    sb.AppendFormat("{0:d2}:{1:d2}:{2:d2}", hour, minute, second);
+                    break;
+                case "milliseconds":
+                    sb.AppendFormat("{0:d2}:{1:d2}:{2:d2}.{3:d3}", hour, minute, second, microsecond / 1000);
+                    break;
+                case "microseconds":
+                    sb.AppendFormat("{0:d2}:{1:d2}:{2:d2}.{3:d6}", hour, minute, second, microsecond);
+                    break;
+                default:
+                    throw PythonOps.ValueError("Unknown timespec value");
+            }
+        }
+
         internal static void ThrowIfInvalid(timedelta? delta, string funcname) {
             if (delta != null) {
                 if (delta._microseconds != 0 || delta._seconds % 60 != 0) {
@@ -298,13 +345,27 @@ namespace IronPython.Modules {
             }
         }
 
+        private static DateTime TimestampToUtcDateTime(object? timestamp) {
+            double seconds = PythonTime.GetTimestamp(timestamp);
+            if (PythonTime.TryTimestampToTicks(seconds, out long ticks)) {
+                return new DateTime(ticks, DateTimeKind.Utc);
+            }
+
+            long year = (long)Math.Floor(seconds / 31556952) + 1970; // 31556952 is the average Gregorian year in seconds
+            year = seconds < 0 ? Math.Min(year, 0) : Math.Max(year, 10000); // can land on 1 or 9999 near the limits
+            throw PythonOps.ValueError("year {0} is out of range", year);
+        }
+
+        private static DateTime TimestampToLocalDateTime(object? timestamp)
+            => PythonTime.UtcToLocalDateTime(TimestampToUtcDateTime(timestamp));
+
         internal enum InputKind { Year, Month, Day, Hour, Minute, Second, Microsecond }
 
         internal static void ValidateInput(InputKind kind, int value) {
             switch (kind) {
                 case InputKind.Year:
                     if (value > DateTime.MaxValue.Year || value < DateTime.MinValue.Year) {
-                        throw PythonOps.ValueError("year is out of range");
+                        throw PythonOps.ValueError("year {0} is out of range", value);
                     }
                     break;
                 case InputKind.Month:
@@ -396,10 +457,8 @@ namespace IronPython.Modules {
                 return new date(min._dateTime.AddDays(d - 1));
             }
 
-            public static date fromtimestamp(double timestamp) {
-                DateTime dt = PythonTime.TimestampToDateTime(timestamp);
-                dt = dt.AddSeconds(-PythonTime.timezone);
-
+            public static date fromtimestamp(object? timestamp) {
+                DateTime dt = TimestampToLocalDateTime(timestamp);
                 return new date(dt.Year, dt.Month, dt.Day);
             }
 
@@ -686,7 +745,7 @@ namespace IronPython.Modules {
                     throw PythonOps.TypeError("function takes at most 8 arguments ({0} given)", args.Length);
                 }
 
-                for (int i = 0; i < args.Length && i < 7; i++) {    // 8 is offsetof tzinfo
+                for (int i = 0; i < args.Length && i < 7; i++) { // 8 is the offset of tzinfo
                     if (args[i] is not int) {
                         throw PythonOps.TypeError("an integer is required");
                     }
@@ -742,22 +801,16 @@ namespace IronPython.Modules {
                 return new datetime(DateTime.Now, 0, null);
             }
 
-            public static object fromtimestamp(double timestamp, tzinfo? tz = null) {
-                DateTime dt = PythonTime.TimestampToDateTime(timestamp);
-                dt = dt.AddSeconds(-PythonTime.timezone);
-
+            public static object fromtimestamp(object? timestamp, tzinfo? tz = null) {
                 if (tz != null) {
-                    dt = dt.ToUniversalTime();
-                    datetime pdtc = new datetime(dt, tz);
-                    return tz.fromutc(pdtc);
+                    return tz.fromutc(new datetime(TimestampToUtcDateTime(timestamp), tz));
                 } else {
-                    return new datetime(dt);
+                    return new datetime(TimestampToLocalDateTime(timestamp));
                 }
             }
 
-            public static datetime utcfromtimestamp(double timestamp) {
-                DateTime dt = new DateTime(PythonTime.TimestampToTicks(timestamp), DateTimeKind.Utc);
-                return new datetime(dt, 0, null);
+            public static datetime utcfromtimestamp(object? timestamp) {
+                return new datetime(TimestampToUtcDateTime(timestamp), null);
             }
 
             public static new datetime fromordinal(int d) {
@@ -908,17 +961,20 @@ namespace IronPython.Modules {
             }
 
             public object astimezone(tzinfo? tz = null) {
-                // https://github.com/IronLanguages/ironpython3/issues/1136
-                tz ??= timezone.GetTimezone(DateTime.Now, TimeZoneInfo.Local);
-
-                if (_tz == null)
-                    throw PythonOps.ValueError("astimezone() cannot be applied to a naive datetime");
-
-                if (tz == _tz)
+                if (_tz != null && tz == _tz)
                     return this;
 
-                var offset = utcoffset() ?? throw PythonOps.ValueError("astimezone() cannot be applied to a naive datetime");
+#if PYTHON_36_OR_GREATER
+                // naive datetime assumes local time
+                var offset = utcoffset() ?? new timedelta(TimeZoneInfo.Local.GetUtcOffset(InternalDateTime), 0);
+#else
+                var offset = utcoffset() ?? throw PythonOps.ValueError("astimezone() requires an aware datetime");
+#endif
                 datetime utc = this - offset;
+
+                // no tz means the local timezone (https://github.com/IronLanguages/ironpython3/issues/1136)
+                tz ??= timezone.GetTimezone(DateTime.SpecifyKind(utc.InternalDateTime, DateTimeKind.Utc), TimeZoneInfo.Local);
+
                 utc._tz = tz;
                 return tz.fromutc(utc);
             }
@@ -957,11 +1013,10 @@ namespace IronPython.Modules {
                 }
             }
 
-            public string isoformat(char sep = 'T') {
+            public string isoformat(char sep = 'T', [NotNone] string timespec = "auto") {
                 StringBuilder sb = new StringBuilder();
-                sb.AppendFormat("{0:d4}-{1:d2}-{2:d2}{3}{4:d2}:{5:d2}:{6:d2}", year, month, day, sep, hour, minute, second);
-
-                if (microsecond != 0) sb.AppendFormat(".{0:d6}", microsecond);
+                sb.AppendFormat("{0:d4}-{1:d2}-{2:d2}{3}", year, month, day, sep);
+                PythonDateTime.FormatTime(sb, hour, minute, second, microsecond, timespec);
 
                 timedelta? delta = utcoffset();
                 if (delta != null) {
@@ -977,25 +1032,24 @@ namespace IronPython.Modules {
             }
 
             internal static bool CheckTzInfoBeforeCompare(datetime self, datetime other) {
-                if (self._tz != other._tz) {
-                    timedelta? offset1 = self.utcoffset();
-                    timedelta? offset2 = other.utcoffset();
-
-                    if ((offset1 == null && offset2 != null) || (offset1 != null && offset2 == null))
-                        throw PythonOps.TypeError("can't compare offset-naive and offset-aware times");
+                if (self._tz == other._tz) {
+                    return true; // has the same TzInfo, Utcoffset will be skipped
+                } else {
+                    if ((self.utcoffset() is null) != (other.utcoffset() is null))
+                        throw PythonOps.TypeError("can't compare offset-naive and offset-aware datetimes");
 
                     return false;
-                } else {
-                    return true; // has the same TzInfo, Utcoffset will be skipped
                 }
             }
 
             public override bool Equals(object? obj) {
                 if (obj is not datetime other) return false;
 
-                if (CheckTzInfoBeforeCompare(this, other)) {
+                if (_tz == other._tz) {
                     return this.InternalDateTime.Equals(other.InternalDateTime) && this._lostMicroseconds == other._lostMicroseconds;
                 } else {
+                    if ((utcoffset() is null) != (other.utcoffset() is null)) return false; // mixed tz-aware & naive
+
                     // hack
                     TimeSpan delta = this.InternalDateTime - other.InternalDateTime;
                     if (Math.Abs(delta.TotalHours) > 24 * 2) {
@@ -1036,7 +1090,8 @@ namespace IronPython.Modules {
 
             public double timestamp() {
                 if (tzinfo is null) {
-                    return PythonTime.TicksToTimestamp(_dateTime.ToUniversalTime().Ticks);
+                    // _dateTime only holds milliseconds, add back the remaining microseconds
+                    return PythonTime.TicksToTimestamp(_dateTime.AddTicks(_lostMicroseconds * 10).ToUniversalTime().Ticks);
                 } else {
                     return (this - new datetime(new DateTime(1970, 1, 1), timezone.utc)).total_seconds();
                 }
@@ -1046,7 +1101,7 @@ namespace IronPython.Modules {
             public static datetime strptime(CodeContext/*!*/ context, [NotNone] PythonType cls, [NotNone] string date_string, [NotNone] string format) {
                 var module = context.LanguageContext.GetStrptimeModule();
                 var _strptime_datetime = PythonOps.GetBoundAttr(context, module, "_strptime_datetime");
-                return (datetime)PythonOps.CallWithContext(context, _strptime_datetime, cls, date_string, format)!;
+                return (datetime)PythonCalls.Call(context, _strptime_datetime, cls, date_string, format)!;
             }
 
             #region IRichComparable Members
@@ -1218,7 +1273,7 @@ namespace IronPython.Modules {
                 );
             }
 
-            // TODO: get rid of __bool__ in 3.5
+#if PYTHON_34 // removed in 3.5
             public bool __bool__() {
                 return this.UtcTime.TimeSpan.Ticks != 0 || this.UtcTime.LostMicroseconds != 0;
             }
@@ -1226,6 +1281,7 @@ namespace IronPython.Modules {
             public static explicit operator bool([NotNone] time time) {
                 return time.__bool__();
             }
+#endif
 
             // instance methods
             public object replace() {
@@ -1263,15 +1319,11 @@ namespace IronPython.Modules {
                 return new time(lhour, lminute, lsecond, lmicrosecond, tz);
             }
 
-            public object isoformat() {
-                return ToString();
-            }
+            public override string ToString() => isoformat();
 
-            public override string ToString() {
+            public string isoformat([NotNone] string timespec = "auto") {
                 StringBuilder sb = new StringBuilder();
-                sb.AppendFormat("{0:d2}:{1:d2}:{2:d2}", hour, minute, second);
-
-                if (microsecond != 0) sb.AppendFormat(".{0:d6}", microsecond);
+                PythonDateTime.FormatTime(sb, hour, minute, second, microsecond, timespec);
 
                 timedelta? delta = utcoffset();
                 if (delta != null) {
@@ -1314,16 +1366,13 @@ namespace IronPython.Modules {
             }
 
             internal static bool CheckTzInfoBeforeCompare(time self, time other) {
-                if (self._tz != other._tz) {
-                    timedelta? offset1 = self.utcoffset();
-                    timedelta? offset2 = other.utcoffset();
-
-                    if ((offset1 == null && offset2 != null) || (offset1 != null && offset2 == null))
+                if (self._tz == other._tz) {
+                    return true; // has the same TzInfo, Utcoffset will be skipped
+                } else {
+                    if ((self.utcoffset() is null) != (other.utcoffset() is null))
                         throw PythonOps.TypeError("can't compare offset-naive and offset-aware times");
 
                     return false;
-                } else {
-                    return true; // has the same TzInfo, Utcoffset will be skipped
                 }
             }
 
@@ -1483,7 +1532,7 @@ namespace IronPython.Modules {
             public PythonTuple __reduce__(CodeContext/*!*/ context) {
                 object? args = PythonTuple.EMPTY;
                 if (PythonOps.TryGetBoundAttr(context, this, "__getinitargs__", out var getinitargs)) {
-                    args = PythonOps.CallWithContext(context, getinitargs);
+                    args = PythonCalls.Call(context, getinitargs);
                 }
 
                 if (GetType() == typeof(tzinfo) ||
@@ -1551,7 +1600,7 @@ namespace IronPython.Modules {
             private bool IsUtc => ReferenceEquals(this, utc);
 
             public override string tzname(object? dt) {
-                if (dt is not null && dt is not datetime) throw PythonOps.TypeError($"tzname(dt) argument must be a datetime instance or None, not {0}", PythonOps.GetPythonTypeName(dt));
+                if (dt is not null && dt is not datetime) throw PythonOps.TypeError("tzname(dt) argument must be a datetime instance or None, not {0}", PythonOps.GetPythonTypeName(dt));
                 if (_name is not null) return _name;
 
                 if (IsUtc) return "UTC";

@@ -533,15 +533,15 @@ namespace IronPython.Compiler {
         private Token ReadEof() {
             MarkTokenEnd();
 
-            if (!_dontImplyDedent && _state.IndentLevel > 0) {
-                // before we imply dedents we need to make sure the last thing we returned was
-                // a new line.
+            // don't imply dedents inside an unclosed grouping or after a line continuation, the statement is incomplete
+            if (!_dontImplyDedent && _state.IndentLevel > 0 && GroupingLevel == 0 && !_endContinues) {
+                // before we imply dedents we need to make sure the last thing we returned was a new line
                 if (!_state.LastNewLine) {
                     _state.LastNewLine = true;
                     return Tokens.NewLineToken;
                 }
 
-                // and then go ahead and imply the dedents.
+                // and then go ahead and imply the dedents
                 SetIndent(0, null);
                 _state.PendingDedents--;
                 return Tokens.DedentToken;
@@ -734,65 +734,68 @@ namespace IronPython.Compiler {
                     return ReadOctalNumber();
                 }
                 isPrefix0 = true;
-
-                // skip leading zeroes
-                while (true) {
-                    NextChar('_');
-                    if (!NextChar('0')) break;
-                }
             }
 
-            bool isFirstChar = true;
-            while (true) {
-                NextChar('_');
-                int ch = NextChar();
+            if (!ReadDecimalTail()) return ReportInvalidNumber();
 
-                switch (ch) {
-                    case '.':
-                        return ReadFraction();
+            switch (NextChar()) {
+                case '.':
+                    return ReadFraction();
 
-                    case 'e':
-                    case 'E':
-                        var exp = ReadExponent();
-                        if (exp != null) return exp;
+                case 'e':
+                case 'E':
+                    var exp = ReadExponent();
+                    if (exp != null) return exp;
 
-                        BufferBack();
-                        MarkTokenEnd();
+                    BufferBack();
+                    break;
 
-                        // TODO: parse in place
-                        return new ConstantValueToken(ParseInteger(GetTokenSpan(), 10));
+                case 'j':
+                case 'J':
+                    MarkTokenEnd();
 
-                    case 'j':
-                    case 'J':
-                        MarkTokenEnd();
+                    // TODO: parse in place
+                    return new ConstantValueToken(LiteralParser.ParseImaginary(GetTokenString()));
 
-                        // TODO: parse in place
-                        return new ConstantValueToken(LiteralParser.ParseImaginary(GetTokenString()));
+                default:
+                    BufferBack();
+                    break;
+            }
 
-                    case '0':
-                    case '1':
-                    case '2':
-                    case '3':
-                    case '4':
-                    case '5':
-                    case '6':
-                    case '7':
-                    case '8':
-                    case '9':
+            MarkTokenEnd();
+            var span = GetTokenSpan();
+            if (isPrefix0) {
+                // old-style octal literals such as 0777 are not allowed, only zeroes may follow a leading 0
+                foreach (var c in span) {
+                    if (c != '0' && c != '_') {
+                        ReportSyntaxError(BufferTokenSpan, Resources.InvalidToken, ErrorCodes.SyntaxError);
                         break;
-
-                    default:
-                        BufferBack();
-                        MarkTokenEnd();
-                        if (isPrefix0 && !isFirstChar) {
-                            ReportSyntaxError(BufferTokenSpan, "invalid token", ErrorCodes.SyntaxError);
-                        }
-
-                        // TODO: parse in place
-                        return new ConstantValueToken(ParseInteger(GetTokenSpan(), 10));
+                    }
                 }
-                isFirstChar = false;
             }
+
+            // TODO: parse in place
+            return new ConstantValueToken(ParseInteger(span, 10));
+        }
+
+        private static bool IsDecimalDigit(int ch) => ch >= '0' && ch <= '9';
+
+        /// <summary>
+        /// Reads the decimal digits following a digit that was already read. Digits may be separated
+        /// by single underscores (PEP 515). Returns false when an underscore is not followed by a digit.
+        /// </summary>
+        private bool ReadDecimalTail() {
+            while (true) {
+                if (NextChar('_') && !IsDecimalDigit(Peek())) return false;
+                if (!IsDecimalDigit(Peek())) return true;
+                NextChar();
+            }
+        }
+
+        private Token ReportInvalidNumber() {
+            MarkTokenEnd();
+            ReportSyntaxError(BufferTokenSpan, Resources.InvalidToken, ErrorCodes.SyntaxError);
+            return new ConstantValueToken(ScriptingRuntimeHelpers.Int32ToObject(0));
         }
 
         private Token ReadBinaryNumber() {
@@ -802,7 +805,7 @@ namespace IronPython.Compiler {
             BigInteger bigInt = BigInteger.Zero;
             bool isFirstChar = true;
             while (true) {
-                NextChar('_');
+                bool underscore = NextChar('_');
                 int ch = NextChar();
                 switch (ch) {
                     case '0':
@@ -828,7 +831,7 @@ namespace IronPython.Compiler {
                         BufferBack();
                         MarkTokenEnd();
 
-                        if (isFirstChar) {
+                        if (isFirstChar || underscore) {
                             var errorStart = new SourceLocation(_tokenEndIndex, IndexToLocation(_tokenEndIndex).Line, IndexToLocation(_tokenEndIndex).Column - 1);
                             ReportSyntaxError(new SourceSpan(errorStart, BufferTokenEnd), Resources.InvalidToken, ErrorCodes.SyntaxError);
                         }
@@ -924,48 +927,36 @@ namespace IronPython.Compiler {
         }
 
         private Token ReadFraction() {
-            while (true) {
-                int ch = NextChar();
-
-                switch (ch) {
-                    case '0':
-                    case '1':
-                    case '2':
-                    case '3':
-                    case '4':
-                    case '5':
-                    case '6':
-                    case '7':
-                    case '8':
-                    case '9':
-                        break;
-
-                    case 'e':
-                    case 'E':
-                        var exp = ReadExponent();
-                        if (exp != null) return exp;
-
-                        BufferBack();
-                        MarkTokenEnd();
-
-                        // TODO: parse in place
-                        return new ConstantValueToken(ParseFloat(GetTokenString()));
-
-                    case 'j':
-                    case 'J':
-                        MarkTokenEnd();
-
-                        // TODO: parse in place
-                        return new ConstantValueToken(LiteralParser.ParseImaginary(GetTokenString()));
-
-                    default:
-                        BufferBack();
-                        MarkTokenEnd();
-
-                        // TODO: parse in place
-                        return new ConstantValueToken(ParseFloat(GetTokenString()));
-                }
+            if (IsDecimalDigit(Peek())) {
+                NextChar();
+                if (!ReadDecimalTail()) return ReportInvalidNumber();
             }
+
+            switch (NextChar()) {
+                case 'e':
+                case 'E':
+                    var exp = ReadExponent();
+                    if (exp != null) return exp;
+
+                    BufferBack();
+                    break;
+
+                case 'j':
+                case 'J':
+                    MarkTokenEnd();
+
+                    // TODO: parse in place
+                    return new ConstantValueToken(LiteralParser.ParseImaginary(GetTokenString()));
+
+                default:
+                    BufferBack();
+                    break;
+            }
+
+            MarkTokenEnd();
+
+            // TODO: parse in place
+            return new ConstantValueToken(ParseFloat(GetTokenString()));
         }
 
         private Token ReadExponent() {
@@ -976,39 +967,30 @@ namespace IronPython.Compiler {
                 ch = NextChar();
             }
 
-            while (true) {
-                switch (ch) {
-                    case '0':
-                    case '1':
-                    case '2':
-                    case '3':
-                    case '4':
-                    case '5':
-                    case '6':
-                    case '7':
-                    case '8':
-                    case '9':
-                        ch = NextChar();
-                        break;
-
-                    case 'j':
-                    case 'J':
-                        MarkTokenEnd();
-
-                        // TODO: parse in place
-                        return new ConstantValueToken(LiteralParser.ParseImaginary(GetTokenString()));
-
-                    default:
-                        BufferBack();
-                        if (idx == CurrentIndex) {
-                            return null;
-                        }
-                        MarkTokenEnd();
-
-                        // TODO: parse in place
-                        return new ConstantValueToken(ParseFloat(GetTokenString()));
+            if (!IsDecimalDigit(ch)) {
+                BufferBack();
+                if (idx == CurrentIndex) {
+                    return null;
                 }
+                MarkTokenEnd();
+
+                // TODO: parse in place
+                return new ConstantValueToken(ParseFloat(GetTokenString()));
             }
+
+            if (!ReadDecimalTail()) return ReportInvalidNumber();
+
+            if (NextChar('j') || NextChar('J')) {
+                MarkTokenEnd();
+
+                // TODO: parse in place
+                return new ConstantValueToken(LiteralParser.ParseImaginary(GetTokenString()));
+            }
+
+            MarkTokenEnd();
+
+            // TODO: parse in place
+            return new ConstantValueToken(ParseFloat(GetTokenString()));
         }
 
         private Token ReadName() {
@@ -1058,6 +1040,11 @@ namespace IronPython.Compiler {
                             MarkTokenEnd();
                             return Tokens.KeywordAsyncToken;
                         }
+                    }
+                } else if (ch == 'w') {
+                    if (NextChar() == 'a' && NextChar() == 'i' && NextChar() == 't' && !IsNamePart(Peek())) {
+                        MarkTokenEnd();
+                        return Tokens.KeywordAwaitToken;
                     }
                 }
             } else if (ch == 'b') {
@@ -1333,21 +1320,38 @@ namespace IronPython.Compiler {
             }
         }
 
+#nullable enable
+
         // <summary>
         // Returns whether the
         // </summary>
         private bool ReadNewline() {
             // Keep track of the indentation format for the current line - may want to optimize in the future
-            StringBuilder sb = new StringBuilder(80);
+            StringBuilder? sb = null;
 
+            int ch;
             int spaces = 0;
-            while (true) {
-                int ch = NextChar();
+            while ((ch = NextChar()) == ' ') {
+                spaces += 1;
+            }
 
+            while (true) {
                 switch (ch) {
-                    case ' ': spaces += 1; sb.Append(' '); break;
-                    case '\t': spaces += 8 - (spaces % 8); sb.Append('\t'); break;
-                    case '\f': spaces = 0; break;
+                    case ' ':
+                        sb?.Append(' ');
+                        spaces += 1;
+                        break;
+                    case '\t':
+                        if (sb is null) {
+                            sb = new StringBuilder(80).Append(' ', spaces);
+                        }
+                        sb.Append('\t');
+                        spaces += 8 - (spaces % 8);
+                        break;
+                    case '\f':
+                        sb?.Clear();
+                        spaces = 0;
+                        break;
 
                     case '#':
                         if (_verbatim) {
@@ -1363,7 +1367,7 @@ namespace IronPython.Compiler {
                         if (ReadEolnOpt(ch) > 0) {
                             _newLineLocations.Add(CurrentIndex);
                             spaces = 0;
-                            sb.Length = 0;
+                            sb?.Clear();
                             break;
                         }
 
@@ -1375,24 +1379,24 @@ namespace IronPython.Compiler {
 
                         MarkTokenEnd();
 
-                        // We've captured a line of significant identation (i.e. not pure whitespace).
+                        // a blank last line at EOF is ignored
+                        if (ch == EOF && _sourceUnit.Kind != SourceCodeKind.InteractiveCode) {
+                            DoDedent(0, _state.Indent[_state.IndentLevel]);
+                            return true;
+                        }
+
+                        // We've captured a line of significant indentation (i.e. not pure whitespace).
                         // Check that any of this indentation that's in common with the current indent
                         // level is constructed in exactly the same way (i.e. has the same mix of spaces
                         // and tabs etc.).
-                        CheckIndent(sb);
+                        CheckIndent(spaces, sb);
 
                         // if there's a blank line then we don't want to mess w/ the
                         // indentation level - Python says that blank lines are ignored.
-                        // And if we're the last blank line in a file we don't want to
-                        // increase the new indentation level.
                         if (ch == EOF) {
+                            // interactive only: a trailing blank line still has to dedent to a valid level
                             if (spaces < _state.Indent[_state.IndentLevel]) {
-                                if (_sourceUnit.Kind == SourceCodeKind.InteractiveCode ||
-                                    _sourceUnit.Kind == SourceCodeKind.Statements) {
-                                    SetIndent(spaces, sb);
-                                } else {
-                                    DoDedent(spaces, _state.Indent[_state.IndentLevel]);
-                                }
+                                SetIndent(spaces, sb);
                             }
                         } else if (ch != '\n' && ch != '\r') {
                             SetIndent(spaces, sb);
@@ -1401,30 +1405,61 @@ namespace IronPython.Compiler {
 
                         return true;
                 }
+
+                ch = NextChar();
             }
         }
 
-        private void CheckIndent(StringBuilder sb) {
-            if (_state.Indent[_state.IndentLevel] > 0) {
-                StringBuilder previousIndent = _state.IndentFormat[_state.IndentLevel];
-                int checkLength = previousIndent.Length < sb.Length ? previousIndent.Length : sb.Length;
-                for (int i = 0; i < checkLength; i++) {
-                    if (sb[i] != previousIndent[i]) {
+        private void CheckIndent(int spaces, StringBuilder? sb) {
+            var previousSpaces = _state.Indent[_state.IndentLevel];
+            if (previousSpaces > 0) {
+                var previousIndent = _state.IndentFormat[_state.IndentLevel];
+                if (sb is null) {
+                    if (previousIndent is null) return;
 
-                        SourceLocation eoln_token_end = BufferTokenEnd;
+                    int checkLength = previousIndent.Length < spaces ? previousIndent.Length : spaces;
+                    for (int i = 0; i < checkLength; i++) {
+                        if (previousIndent[i] != ' ') {
+                            SourceLocation eoln_token_end = BufferTokenEnd;
 
-                        // We've hit a difference in the way we're indenting, report it.
-                        _errors.Add(_sourceUnit, Resources.InconsistentWhitespace,
-                            new SourceSpan(eoln_token_end, eoln_token_end), // TODO: we can report better span - starting at the beginning of the line
-                            ErrorCodes.TabError, Severity.Error
-                        );
+                            // We've hit a difference in the way we're indenting, report it.
+                            _errors.Add(_sourceUnit, Resources.InconsistentWhitespace,
+                                new SourceSpan(eoln_token_end, eoln_token_end), // TODO: we can report better span - starting at the beginning of the line
+                                ErrorCodes.TabError, Severity.Error
+                            );
+                        }
+                    }
+                } else if (previousIndent is null) {
+                    int checkLength = previousSpaces < sb.Length ? previousSpaces : sb.Length;
+                    for (int i = 0; i < checkLength; i++) {
+                        if (sb[i] != ' ') {
+                            SourceLocation eoln_token_end = BufferTokenEnd;
+
+                            // We've hit a difference in the way we're indenting, report it.
+                            _errors.Add(_sourceUnit, Resources.InconsistentWhitespace,
+                                new SourceSpan(eoln_token_end, eoln_token_end), // TODO: we can report better span - starting at the beginning of the line
+                                ErrorCodes.TabError, Severity.Error
+                            );
+                        }
+                    }
+                } else {
+                    int checkLength = previousIndent.Length < sb.Length ? previousIndent.Length : sb.Length;
+                    for (int i = 0; i < checkLength; i++) {
+                        if (sb[i] != previousIndent[i]) {
+                            SourceLocation eoln_token_end = BufferTokenEnd;
+
+                            // We've hit a difference in the way we're indenting, report it.
+                            _errors.Add(_sourceUnit, Resources.InconsistentWhitespace,
+                                new SourceSpan(eoln_token_end, eoln_token_end), // TODO: we can report better span - starting at the beginning of the line
+                                ErrorCodes.TabError, Severity.Error
+                            );
+                        }
                     }
                 }
             }
         }
 
-
-        private void SetIndent(int spaces, StringBuilder chars) {
+        private void SetIndent(int spaces, StringBuilder? chars) {
             int current = _state.Indent[_state.IndentLevel];
             if (spaces == current) {
                 return;
@@ -1442,6 +1477,8 @@ namespace IronPython.Compiler {
                 }
             }
         }
+
+#nullable restore
 
         private int DoDedent(int spaces, int current) {
             while (spaces < current) {
@@ -1595,6 +1632,8 @@ namespace IronPython.Compiler {
             #endregion
         }
 
+#nullable enable
+
         [Serializable]
         private struct State : IEquatable<State> {
             // indentation state
@@ -1602,8 +1641,8 @@ namespace IronPython.Compiler {
             public int IndentLevel;
             public int PendingDedents;
             public bool LastNewLine;        // true if the last token we emitted was a new line.
-            public IncompleteString IncompleteString;
-            public StringBuilder[] IndentFormat;
+            public IncompleteString? IncompleteString;
+            public StringBuilder?[] IndentFormat;
 
             // grouping state
             public int ParenLevel, BraceLevel, BracketLevel;
@@ -1611,7 +1650,7 @@ namespace IronPython.Compiler {
             public State(State state) {
                 Indent = (int[])state.Indent.Clone();
                 LastNewLine = state.LastNewLine;
-                BracketLevel = state.BraceLevel;
+                BracketLevel = state.BracketLevel;
                 ParenLevel = state.ParenLevel;
                 BraceLevel = state.BraceLevel;
                 PendingDedents = state.PendingDedents;
@@ -1628,7 +1667,7 @@ namespace IronPython.Compiler {
                 IncompleteString = null;
             }
 
-            public override bool Equals(object obj) {
+            public override bool Equals(object? obj) {
                 if (obj is State other) {
                     return other == this;
                 } else {
@@ -1662,6 +1701,8 @@ namespace IronPython.Compiler {
 
             #endregion
         }
+
+#nullable restore
 
         #region Buffer Access
 

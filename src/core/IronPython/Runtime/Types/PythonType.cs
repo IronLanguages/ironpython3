@@ -39,7 +39,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         private PythonTypeAttributes _attrs;                // attributes of the type
         private int _flags;                                 // CPython-like flags on the type
         private int _version = GetNextVersion();            // version of the type
-        private List<WeakReference> _subtypes;              // all of the subtypes of the PythonType
+        private List<WeakReference<PythonType>> _subtypes;  // all of the subtypes of the PythonType
         private PythonContext _pythonContext;               // the context the type was created from, or null for system types.
         private bool? _objectNew, _objectInit;              // true if the type doesn't override __new__ / __init__ from object.
         internal Dictionary<CachedGetKey, FastGetBase> _cachedGets; // cached gets on user defined type instances
@@ -76,7 +76,6 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         [MultiRuntimeAware]
         private static int MasterVersion = 1;
         private static readonly CommonDictionaryStorage _pythonTypes = new CommonDictionaryStorage();
-        private static readonly WeakReference[] _emptyWeakRef = Array.Empty<WeakReference>();
         private static readonly object _subtypesLock = new object();
         internal static readonly Func<string, Exception, Exception> DefaultMakeException = (message, innerException) => new Exception(message, innerException);
         internal static readonly Func<string, Exception> DefaultMakeExceptionNoInnerException = (message) => new Exception(message);
@@ -561,7 +560,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
                     throw PythonOps.TypeError("'type' object is not subscriptable");
                 }
                 if (member == null) {
-                    throw PythonOps.KeyError(member);
+                    throw PythonOps.KeyError((object)member);
                 }
                 try {
                     return Enum.Parse(UnderlyingSystemType, member);
@@ -681,17 +680,15 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
 
         public PythonList __subclasses__(CodeContext/*!*/ context) {
             PythonList ret = new PythonList();
-            IList<WeakReference> subtypes = SubTypes;
+            var subtypes = SubTypes;
 
             if (subtypes != null) {
                 PythonContext pc = context.LanguageContext;
 
-                foreach (WeakReference wr in subtypes) {
-                    if (wr.IsAlive) {
-                        PythonType pt = (PythonType)wr.Target;
-
+                foreach (var wr in subtypes) {
+                    if (wr.TryGetTarget(out PythonType pt)) {
                         if (pt.PythonContext == null || pt.PythonContext == pc) {
-                            ret.AddNoLock(wr.Target);
+                            ret.AddNoLock(pt);
                         }
                     }
                 }
@@ -898,12 +895,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         }
 
         internal bool TryGetLength(CodeContext context, object o, out int length) {
-            CallSite<Func<CallSite, CodeContext, object, object>> lenSite;
-            if (IsSystemType) {
-                lenSite = context.LanguageContext.GetSiteCacheForSystemType(UnderlyingSystemType).GetLenSite(context);
-            } else {
-                lenSite = _siteCache.GetLenSite(context);
-            }
+            var lenSite = GetSiteCache(context).GetLenSite(context);
 
             PythonTypeSlot lenSlot = _lenSlot;
             if (lenSlot == null && !PythonOps.TryResolveTypeSlot(context, this, "__len__", out lenSlot)) {
@@ -938,22 +930,22 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
             return _eqSite.Target(_eqSite, self, other);
         }
 
-        internal CallSite<Func<CallSite, object, CodeContext, object>> GetTryGetMemberSite(
-                CodeContext context, string name) {
-            CallSite<Func<CallSite, object, CodeContext, object>> site;
-            if (IsSystemType) {
-                site = context.LanguageContext
-                    .GetSiteCacheForSystemType(UnderlyingSystemType)
-                    .GetTryGetMemberSite(context, name);
-            } else {
-                site = _siteCache.GetTryGetMemberSite(context, name);
-            }
-            return site;
+        private PythonSiteCache GetSiteCache(CodeContext context)
+            => IsSystemType
+                ? context.LanguageContext.GetSiteCacheForSystemType(UnderlyingSystemType)
+                : _siteCache;
+
+        /// <summary>
+        /// Gets an attribute the same way the attribute access operator does, so that
+        /// the exception raised if that fails is preserved.
+        /// </summary>
+        internal object GetBoundAttr(CodeContext context, object o, string name) {
+            var site = GetSiteCache(context).GetGetMemberSite(context, name);
+            return site.Target(site, o, context);
         }
 
         internal bool TryGetBoundAttr(CodeContext context, object o, string name, out object ret) {
-            CallSite<Func<CallSite, object, CodeContext, object>> site =
-                GetTryGetMemberSite(context, name);
+            var site = GetSiteCache(context).GetTryGetMemberSite(context, name);
 
             try {
                 ret = site.Target(site, o, context);
@@ -1271,8 +1263,8 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         private void ClearObjectNewInSubclasses(PythonType pt) {
             lock (_subtypesLock) {
                 if (pt._subtypes != null) {
-                    foreach (WeakReference wr in pt._subtypes) {
-                        if (wr.Target is PythonType type) {
+                    foreach (var wr in pt._subtypes) {
+                        if (wr.TryGetTarget(out PythonType type)) {
                             type._objectNew = null;
 
                             ClearObjectNewInSubclasses(type);
@@ -1285,8 +1277,8 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         private void ClearObjectInitInSubclasses(PythonType pt) {
             lock (_subtypesLock) {
                 if (pt._subtypes != null) {
-                    foreach (WeakReference wr in pt._subtypes) {
-                        if (wr.Target is PythonType type) {
+                    foreach (var wr in pt._subtypes) {
+                        if (wr.TryGetTarget(out PythonType type)) {
                             type._objectInit = null;
 
                             ClearObjectInitInSubclasses(type);
@@ -1522,13 +1514,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         }
 
         private object InvokeGetAttributeMethod(CodeContext context, string name, object getattr) {
-            CallSite<Func<CallSite, CodeContext, object, string, object>> getAttributeSite;
-            if (IsSystemType) {
-                getAttributeSite = context.LanguageContext.GetSiteCacheForSystemType(UnderlyingSystemType).GetGetAttributeSite(context);
-            } else {
-                getAttributeSite = _siteCache.GetGetAttributeSite(context);
-            }
-
+            var getAttributeSite = GetSiteCache(context).GetGetAttributeSite(context);
             return getAttributeSite.Target(getAttributeSite, context, getattr, name);
         }
 
@@ -1603,13 +1589,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         internal bool TrySetMember(CodeContext context, object instance, string name, object value) {
             object setattr;
             if (TryResolveNonObjectSlot(context, instance, "__setattr__", out setattr)) {
-                CallSite<Func<CallSite, CodeContext, object, object, string, object, object>> setAttrSite;
-                if (IsSystemType) {
-                    setAttrSite = context.LanguageContext.GetSiteCacheForSystemType(UnderlyingSystemType).GetSetAttrSite(context);
-                } else {
-                    setAttrSite = _siteCache.GetSetAttrSite(context);
-                }
-
+                var setAttrSite = GetSiteCache(context).GetSetAttrSite(context);
                 setAttrSite.Target(setAttrSite, context, setattr, instance, name, value);
                 return true;
             }
@@ -1743,9 +1723,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
             if (self != null) {
                 object dir;
                 if (TryResolveNonObjectSlot(context, self, "__dir__", out dir)) {
-                    CallSite<Func<CallSite, CodeContext, object, object>> dirSite = IsSystemType
-                        ? context.LanguageContext.GetSiteCacheForSystemType(UnderlyingSystemType).GetDirSite(context)
-                        : _siteCache.GetDirSite(context);
+                    var dirSite = GetSiteCache(context).GetDirSite(context);
 
                     return new PythonList(context, dirSite.Target(dirSite, context, dir));
                 }
@@ -1842,6 +1820,14 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
 
             Name = name;
             QualName = name;
+            if (vars.TryGetValue("__qualname__", out object qualname)) {
+                // __qualname__ is not an attribute of the class, it is stored in the type itself
+                QualName = qualname switch {
+                    string s => s,
+                    Extensible<string> es => es.Value,
+                    _ => throw PythonOps.TypeError("type __qualname__ must be a str, not {0}", PythonOps.GetPythonTypeName(qualname)),
+                };
+            }
             _bases = GetBasesAsList(bases).ToArray();
             _pythonContext = context.LanguageContext;
             _resolutionOrder = CalculateMro(this, _bases);
@@ -2136,7 +2122,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
             }
 
             foreach (var kvp in vars) {
-                if (kvp.Key is string skey && skey != "__classcell__") {
+                if (kvp.Key is string skey && skey != "__classcell__" && skey != "__qualname__") {
                     PopulateSlot(skey, kvp.Value);
                 }
             }
@@ -2459,9 +2445,9 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         #region Private implementation details
 
         private void UpdateVersion() {
-            foreach (WeakReference wr in SubTypes) {
-                if (wr.IsAlive) {
-                    ((PythonType)wr.Target).UpdateVersion();
+            foreach (var wr in SubTypes) {
+                if (wr.TryGetTarget(out PythonType pt)) {
+                    pt.UpdateVersion();
                 }
             }
 
@@ -2497,25 +2483,29 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         /// </summary>
         private void AddSubType(PythonType subtype) {
             if (_subtypes == null) {
-                Interlocked.CompareExchange<List<WeakReference>>(ref _subtypes, new List<WeakReference>(), null);
+                Interlocked.CompareExchange(ref _subtypes, new List<WeakReference<PythonType>>(), null);
             }
 
             lock (_subtypesLock) {
-                _subtypes.Add(new WeakReference(subtype));
+                if (_subtypes.Count == _subtypes.Capacity) {
+                    _subtypes.RemoveAll(x => !x.TryGetTarget(out _)); // remove dead entries
+                }
+                _subtypes.Add(new WeakReference<PythonType>(subtype));
             }
         }
 
         private void RemoveSubType(PythonType subtype) {
-            int i = 0;
-            if (_subtypes != null) {
-                lock (_subtypesLock) {
-                    while (i < _subtypes.Count) {
-                        if (!_subtypes[i].IsAlive || _subtypes[i].Target == subtype) {
-                            _subtypes.RemoveAt(i);
-                            continue;
-                        }
-                        i++;
+            if (_subtypes is null) return;
+
+            lock (_subtypesLock) {
+                int i = 0;
+                while (i < _subtypes.Count) {
+                    var wr = _subtypes[i];
+                    if (!wr.TryGetTarget(out PythonType target) || target == subtype) {
+                        _subtypes.RemoveAt(i);
+                        continue;
                     }
+                    i++;
                 }
             }
         }
@@ -2524,9 +2514,9 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
         /// Gets a list of weak references to all the subtypes of this class.  May return null
         /// if there are no subtypes of the class.
         /// </summary>
-        private IList<WeakReference> SubTypes {
+        private IList<WeakReference<PythonType>> SubTypes {
             get {
-                if (_subtypes == null) return _emptyWeakRef;
+                if (_subtypes == null) return Array.Empty<WeakReference<PythonType>>();
 
                 lock (_subtypesLock) {
                     return _subtypes.ToArray();
@@ -3127,7 +3117,7 @@ type(name, bases, dict) -> creates a new type instance with the given name, base
 
                 object res;
                 if (_slot.TryGetValue(_context, self, ipo.PythonType, out res)) {
-                    return PythonOps.CallWithContext(_context, res, _name, value);
+                    return PythonCalls.Call(_context, res, _name, value);
                 }
 
                 return TypeError(ipo);

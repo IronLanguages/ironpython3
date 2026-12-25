@@ -46,6 +46,7 @@ namespace IronPython.Compiler.Ast {
         private CompilationMode.ConstantInfo _contextInfo;
         private Dictionary<PythonVariable, MSAst.Expression> _globalVariables = new Dictionary<PythonVariable, MSAst.Expression>();
         internal readonly Profiler _profiler;                            // captures timing data if profiling
+        private bool? _adaptiveCompilationDisabled;                      // whether -X NoAdaptiveCompilation applies to this source, once known
 
         internal const string GlobalContextName = "$globalContext";
         internal static MSAst.ParameterExpression _functionCode = Ast.Variable(typeof(FunctionCode), "$functionCode");
@@ -141,6 +142,10 @@ namespace IronPython.Compiler.Ast {
             _body = body;
             _lineLocations = lineLocations;
             _languageFeatures = languageFeatures;
+
+            // As in CPython 3.4, the code starts at its first statement (which gives co_firstlineno) and ends with its body.
+            int start = Math.Max(body is SuiteStatement { Statements: [var first, ..] } ? first.StartIndex : body.StartIndex, 0);
+            IndexSpan = new IndexSpan(start, Math.Max(body.EndIndex - start, 0));
         }
 
         /// <summary>
@@ -148,9 +153,21 @@ namespace IronPython.Compiler.Ast {
         /// be reduced.
         /// </summary>
         public void Bind() {
+            if (!SkipNamedExpressionCheck) NamedExpressionChecker.Check(this, _compilerContext);
             PythonNameBinder.BindAst(this, _compilerContext);
-            StarredExpressionChecker.Check(this, _compilerContext);
+            if (!SkipStarredExpressionCheck) StarredExpressionChecker.Check(this, _compilerContext);
         }
+
+        /// <summary>
+        /// Set by the parser when the source has no named expressions, so there is nothing for <see cref="NamedExpressionChecker"/> to find.
+        /// </summary>
+        internal bool SkipNamedExpressionCheck { get; set; }
+
+        /// <summary>
+        /// Set by the parser when the source has no starred expressions outside of call arguments and class bases,
+        /// so there is nothing for <see cref="StarredExpressionChecker"/> to find.
+        /// </summary>
+        internal bool SkipStarredExpressionCheck { get; set; }
 
         public override string Name {
             get {
@@ -332,6 +349,17 @@ namespace IronPython.Compiler.Ast {
             get { return _body; }
         }
 
+        internal override bool HasLineNumber => !IsSimpleEval && Body.CanThrow;
+
+        /// <summary>
+        ///   Whether the code is an eval simple enough to reduce to its expression alone (see <see cref="ReduceWorker"/>).
+        /// </summary>
+        private bool IsSimpleEval
+            => _body is ReturnStatement &&
+                (_languageFeatures == ModuleOptions.None ||
+                _languageFeatures == (ModuleOptions.ExecOrEvalCode | ModuleOptions.Interpret) ||
+                _languageFeatures == (ModuleOptions.ExecOrEvalCode | ModuleOptions.Interpret | ModuleOptions.LightThrow));
+
         public bool IsModule { get; }
 
         #endregion
@@ -348,10 +376,7 @@ namespace IronPython.Compiler.Ast {
         }
 
         internal MSAst.Expression ReduceWorker() {
-            if (_body is ReturnStatement retStmt &&
-                (_languageFeatures == ModuleOptions.None ||
-                _languageFeatures == (ModuleOptions.ExecOrEvalCode | ModuleOptions.Interpret) ||
-                _languageFeatures == (ModuleOptions.ExecOrEvalCode | ModuleOptions.Interpret | ModuleOptions.LightThrow))) {
+            if (IsSimpleEval) {
                 // for simple eval's we can construct a simple tree which just
                 // leaves the value on the stack.  Return's can't exist in modules
                 // so this is always safe.
@@ -360,27 +385,34 @@ namespace IronPython.Compiler.Ast {
                 var ret = (ReturnStatement)_body;
                 Ast simpleBody;
                 if ((_languageFeatures & ModuleOptions.LightThrow) != 0) {
-                    simpleBody = LightExceptions.Rewrite(retStmt.Expression.Reduce());
+                    simpleBody = LightExceptions.Rewrite(ret.Expression.Reduce());
                 } else {
-                    simpleBody = retStmt.Expression.Reduce();
+                    simpleBody = ret.Expression.Reduce();
                 }
 
                 var start = IndexToLocation(ret.Expression.StartIndex);
                 var end = IndexToLocation(ret.Expression.EndIndex);
 
-                return Ast.Block(
-                    Ast.DebugInfo(
-                        _document,
-                        start.Line,
-                        start.Column,
-                        end.Line,
-                        end.Column
-                    ),
-                    AstUtils.Convert(simpleBody, typeof(object))
+                return AddModuleFrame(
+                    Ast.Block(
+                        MakeEntrySequencePoint(),
+                        Ast.DebugInfo(
+                            _document,
+                            start.Line,
+                            start.Column,
+                            end.Line,
+                            end.Column
+                        ),
+                        AstUtils.Convert(simpleBody, typeof(object))
+                    )
                 );
             }
 
             ReadOnlyCollectionBuilder<MSAst.Expression> block = new ReadOnlyCollectionBuilder<MSAst.Expression>();
+
+            // Add beginning sequence point: the location of the 'call' trace event, as in FunctionDefinition.
+            // Without it, the first statement would take that role, and fire no 'line' event of its own.
+            block.Add(MakeEntrySequencePoint());
             AddInitialization(block);
 
             string doc = GetDocumentation(_body);
@@ -397,7 +429,9 @@ namespace IronPython.Compiler.Ast {
             block.Add(_body);
 
             MSAst.Expression body = Ast.Block(block.ToReadOnlyCollection());
-            
+
+            body = AddModuleFrame(body);
+
             body = WrapScopeStatements(body, Body.CanThrow);   // new ComboActionRewriter().VisitNode(Transform(ag))
 
             body = AddModulePublishing(body);
@@ -415,6 +449,28 @@ namespace IronPython.Compiler.Ast {
 
             return body;
         }
+
+        /// <summary>
+        ///   Adds the frame of module, exec or eval code, which the code pushes and pops itself, as functions and class bodies do.
+        /// </summary>
+        private MSAst.Expression AddModuleFrame(MSAst.Expression body) {
+            if (!PyContext.PythonOptions.Frames) {
+                return body;
+            }
+
+            return Ast.Block([FunctionStackVariable], AddFrame(LocalContext, FuncCodeExpr, body, publishLineNumber: HasLineNumber));
+        }
+
+        /// <summary>
+        ///   Makes the sequence point of the 'call' trace event, at the start of the code (see <see cref="ParsingFinished"/>).
+        /// </summary>
+        private MSAst.Expression MakeEntrySequencePoint() {
+            var loc = Start;
+            return AddDebugInfo(
+                AstUtils.Empty(),
+                new SourceSpan(new SourceLocation(0, loc.Line, loc.Column), new SourceLocation(0, loc.Line, int.MaxValue)));
+        }
+
 
         private void AddInitialization(ReadOnlyCollectionBuilder<MSAst.Expression> block) {
             if (IsModule) {
@@ -536,6 +592,15 @@ namespace IronPython.Compiler.Ast {
                 return _mode;
             }
         }
+
+        /// <summary>
+        /// Returns whether -X NoAdaptiveCompilation applies to this source.
+        /// </summary>
+        /// <remarks>
+        /// It depends only on the options and the source unit, so it is evaluated once and remains valid in <see cref="MakeLookupCode"/>.
+        /// </remarks>
+        internal bool IsAdaptiveCompilationDisabled
+            => _adaptiveCompilationDisabled ??= PyContext.IsAdaptiveCompilationDisabled(_compilerContext.SourceUnit);
 
         private MSAst.Expression GetGlobalContext() {
             if (_contextInfo != null) {

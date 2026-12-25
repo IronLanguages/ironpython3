@@ -90,7 +90,7 @@ namespace IronPython.Runtime.Exceptions {
                 } else {
                     res = (BaseException)Activator.CreateInstance(cls.UnderlyingSystemType, cls)!;
                 }
-                res._args = new PythonTuple(args);
+                res._args = new PythonTuple(DefaultContext.Default, args);
                 return res;
             }
 
@@ -281,6 +281,8 @@ namespace IronPython.Runtime.Exceptions {
                 }
             }
 
+            internal BaseException? RawContext => _context;
+
             public bool __suppress_context__ { get; set; }
 
             public TraceBack? __traceback__ {
@@ -301,8 +303,6 @@ namespace IronPython.Runtime.Exceptions {
             }
 
             internal bool HasCause => __cause__ != null;
-
-            internal bool IsImplicitException => __cause__ == null && __cause__ != __context__;
 
             void IPythonObject.SetPythonType(PythonType/*!*/ newType) {
                 if (_type.IsSystemType || newType.IsSystemType) {
@@ -364,6 +364,7 @@ namespace IronPython.Runtime.Exceptions {
                 _context = context;
                 __suppress_context__ = suppressContext;
                 _traceback = null;
+                _tracebackSet = false;
 
                 if (cause != null) {
                     return GetClrException(cause.GetClrException());

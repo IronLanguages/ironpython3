@@ -346,7 +346,7 @@ class StrTest(IronPythonTestCase):
 
     def test_str_dict(self):
         extra_str_dict_keys = [ "__radd__"]
-        missing_str_dict_keys = ["casefold"]
+        missing_str_dict_keys = []
 
         #It's OK that __getattribute__ does not show up in the __dict__.  It is
         #implemented.
@@ -427,6 +427,32 @@ class StrTest(IronPythonTestCase):
         self.assertEqual(myunicode(b'foo', 'ascii'), str(b'foo', 'ascii'))
         self.assertEqual(myunicode2(b'foo', 'ascii'), str(b'foo', 'ascii'))
 
+    def test_casefold(self):
+        self.assertEqual("".casefold(), "")
+        self.assertEqual("Hello, World!".casefold(), "hello, world!")
+        self.assertEqual("\xdf".casefold(), "ss")  # LATIN SMALL LETTER SHARP S
+        self.assertEqual("Stra\xdfe".casefold(), "strasse")
+        self.assertEqual("\u1e9e".casefold(), "ss")  # LATIN CAPITAL LETTER SHARP S
+        self.assertEqual("\u03c2".casefold(), "\u03c3")  # GREEK SMALL LETTER FINAL SIGMA
+        self.assertEqual("\u03a3\u03c2".casefold(), "\u03c3\u03c3")
+        self.assertEqual("\ufb01".casefold(), "fi")  # LATIN SMALL LIGATURE FI
+        self.assertEqual("\u0149".casefold(), "\u02bcn")
+        # non-BMP characters not in the folding table must survive intact
+        self.assertEqual("A\xdf\U00010000Z".casefold(), "ass\U00010000z")
+        self.assertEqual("\U00010400".casefold(), "\U00010428")  # DESERET CAPITAL LETTER LONG I
+        self.assertEqual("A\xdf\U00010400Z".casefold(), "ass\U00010428z")
+        self.assertEqual("\xb5".casefold(), "\u03bc")  # MICRO SIGN
+        self.assertEqual("\u0130".casefold(), "i\u0307")  # LATIN CAPITAL LETTER I WITH DOT ABOVE
+        # Cherokee folds to uppercase
+        self.assertEqual("\u13a0".casefold(), "\u13a0")  # CHEROKEE LETTER A
+        self.assertEqual("\uab70".casefold(), "\u13a0")  # CHEROKEE SMALL LETTER A
+        self.assertEqual("\u13f8".casefold(), "\u13f0")  # CHEROKEE SMALL LETTER YE
+        self.assertTrue("\xdf".casefold() == "SS".casefold())
+
+        class mystr(str): pass
+        self.assertIs(type(mystr("ABC").casefold()), str)
+        self.assertRaises(TypeError, str.casefold, 1)
+
     def test_upper_lower(self):
         # CodePlex work item #33133
         self.assertEqual("a".upper(),"A")
@@ -499,7 +525,10 @@ class StrTest(IronPythonTestCase):
         for t in (dict, indexable):
             self.assertEqual(u"abcd".translate(t({})), u"abcd")
             self.assertEqual(u"abcd".translate(t({ord('a') : ord('A'), ord('b') : None, ord('d') : u"XY"})) , "AcXY")
-            self.assertRaisesMessage(TypeError, "character mapping must be in range(0x10000)", lambda: 'a'.translate(t({ord('a') : 65536})))
+            if sys.version_info >= (3, 6):
+                self.assertRaisesMessage(ValueError, "character mapping must be in range(0x10000)", lambda: 'a'.translate(t({ord('a') : sys.maxunicode + 1})))
+            else:
+                self.assertRaisesMessage(TypeError, "character mapping must be in range(0x10000)", lambda: 'a'.translate(t({ord('a') : 65536})))
             self.assertRaisesMessage(TypeError, "character mapping must return integer, None or str", lambda: 'a'.translate(t({ord('a') : 2.0})))
 
         class ThrowingIndexable:

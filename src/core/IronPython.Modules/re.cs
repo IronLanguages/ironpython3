@@ -40,7 +40,7 @@ namespace IronPython.Modules {
             var module = context.GetCopyRegModule();
             if (module != null) {
                 var pickle = PythonOps.GetBoundAttr(context.SharedContext, module, "pickle");
-                PythonOps.CallWithContext(context.SharedContext, pickle, DynamicHelpers.GetPythonTypeFromType(typeof(Pattern)), dict["_pickle"]);
+                PythonCalls.Call(context.SharedContext, pickle, DynamicHelpers.GetPythonTypeFromType(typeof(Pattern)), dict["_pickle"]);
             }
         }
 
@@ -165,8 +165,9 @@ namespace IronPython.Modules {
             internal Pattern(CodeContext/*!*/ context, object pattern, ReFlags flags = 0, bool compiled = false) {
                 _prePattern = PreParseRegex(context, PatternAsString(pattern, ref flags), verbose: flags.HasFlag(ReFlags.VERBOSE), isBytes: !flags.HasFlag(ReFlags.UNICODE), out ReFlags options);
                 flags |= options;
-                // TODO: re-enable in 3.6
-                // if (flags.HasFlag(ReFlags.UNICODE | ReFlags.LOCALE)) throw PythonOps.ValueError("cannot use LOCALE flag with a str pattern");
+#if PYTHON_36_OR_GREATER
+                if (flags.HasFlag(ReFlags.UNICODE | ReFlags.LOCALE)) throw PythonOps.ValueError("cannot use LOCALE flag with a str pattern");
+#endif
                 if (flags.HasFlag(ReFlags.ASCII | ReFlags.LOCALE)) throw PythonOps.ValueError("ASCII and LOCALE flags are incompatible");
                 _re = GenRegex(context, _prePattern, flags, compiled, false);
                 this.pattern = pattern;
@@ -418,7 +419,7 @@ namespace IronPython.Modules {
                         //  only when not adjacent to a previous match
                         if (string.IsNullOrEmpty(match.Value) && match.Index == prevEnd) {
                             return "";
-                        };
+                        }
                         prevEnd = match.Index + match.Length;
 
                         if (replacement != null) return UnescapeGroups(context, match, replacement);
@@ -445,7 +446,7 @@ namespace IronPython.Modules {
                         //  only when not adjacent to a previous match
                         if (string.IsNullOrEmpty(match.Value) && match.Index == prevEnd) {
                             return "";
-                        };
+                        }
                         prevEnd = match.Index + match.Length;
 
                         totalCount++;
@@ -883,7 +884,7 @@ namespace IronPython.Modules {
 
             PatternKey key = new PatternKey(pattern.GetType(), pattern, flags);
             lock (_cachedPatterns) {
-                if (_cachedPatterns.TryGetValue(key, out Pattern res)) {
+                if (_cachedPatterns.TryGetValue(key, out Pattern? res)) {
                     if (!compiled || res._re.Options.HasFlag(RegexOptions.Compiled)) {
                         return res;
                     }
@@ -909,6 +910,49 @@ namespace IronPython.Modules {
             if ((flags & ReFlags.DOTALL) != 0) opts |= RegexOptions.Singleline;
 
             return opts;
+        }
+
+        /// <summary>
+        /// Escapes the '[' characters that are literals inside a character class.
+        /// .NET reads "-[" inside a character class as the start of a class subtraction.
+        /// </summary>
+        private static string EscapeBracketsInCharacterClasses(string pattern) {
+            StringBuilder? sb = null;
+            int copied = 0; // pattern up to this index has been copied to sb
+            bool isCharClass = false;
+
+            for (int i = 0; i < pattern.Length; i++) {
+                switch (pattern[i]) {
+                    case '\\':
+                        i++; // skip the escaped character
+                        break;
+                    case '[':
+                        if (isCharClass) {
+                            sb ??= new StringBuilder(pattern.Length + 4);
+                            sb.Append(pattern, copied, i - copied).Append('\\');
+                            copied = i;
+                        } else {
+                            isCharClass = true;
+                            if (i + 1 < pattern.Length && pattern[i + 1] == '^') i++;
+                            if (i + 1 < pattern.Length && pattern[i + 1] == ']') i++; // a leading ] is a literal
+                        }
+                        break;
+                    case ']':
+                        isCharClass = false;
+                        break;
+                    case '(':
+                        // the content of a comment is not part of the expression
+                        if (!isCharClass && string.CompareOrdinal(pattern, i, "(?#", 0, 3) == 0) {
+                            int end = pattern.IndexOf(')', i);
+                            if (end >= 0) i = end;
+                        }
+                        break;
+                }
+            }
+
+            if (sb is null) return pattern;
+            sb.Append(pattern, copied, pattern.Length - copied);
+            return sb.ToString();
         }
 
         private static readonly char[] _endOfLineChars = new[] { '\r', '\n' };
@@ -1159,6 +1203,11 @@ namespace IronPython.Modules {
                     case '\\':
                         // known escape sequences, leave escaped.
                         break;
+                    case '-':
+                        // .NET does not handle an escaped hyphen as the start of a range in a character class
+                        // (https://github.com/dotnet/runtime/issues/108335), but it does handle its numeric escape
+                        pattern = pattern.Remove(cur, 1).Insert(cur, "x2D");
+                        break;
                     case 'Z':
                         // /Z matches "end of string" in Python, replace with /z which is the .NET equivalent
                         pattern = pattern.Remove(cur, 1).Insert(cur, "z");
@@ -1187,7 +1236,7 @@ namespace IronPython.Modules {
                 }
             }
 
-            return pattern;
+            return EscapeBracketsInCharacterClasses(pattern);
 
             bool MaybeParseFlags(ReadOnlySpan<char> pattern, out int consumed, out ReFlags flags) {
                 consumed = default;

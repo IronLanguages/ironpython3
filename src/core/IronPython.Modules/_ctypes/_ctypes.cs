@@ -109,6 +109,12 @@ namespace IronPython.Modules {
                 res.MemHolder = new MemoryHolder(IntPtr.Size);
                 if (IsPointer(DynamicHelpers.GetPythonType(cdata))) {
                     res.MemHolder.WriteIntPtr(0, cdata.MemHolder.ReadIntPtr(0));
+                } else if (objHandle.Target is Bytes bytes) {
+                    // data points to a temporary managed copy that is only pinned for the duration of the call
+                    var copy = new MemoryHolder(bytes.UnsafeByteArray.Length + 1);
+                    copy.WriteSpan(0, bytes.UnsafeByteArray);
+                    res.MemHolder.WriteIntPtr(0, copy);
+                    res.MemHolder.AddObject(IdDispenser.GetId(copy), copy);
                 } else {
                     res.MemHolder.WriteIntPtr(0, data);
                 }
@@ -186,7 +192,7 @@ namespace IronPython.Modules {
         }
 
         private static object LoadDLL(string? library, int mode) {
-            if (library is not null && library.IndexOf((char)0) != -1) throw PythonOps.ValueError("embedded null byte");
+            if (library is not null && library.Contains((char)0)) throw PythonOps.ValueError("embedded null byte");
             IntPtr res = NativeFunctions.LoadDLL(library, mode);
             if (res == IntPtr.Zero) {
                 if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
@@ -225,7 +231,7 @@ namespace IronPython.Modules {
                         name = "LP_" + type.Name;
                     }
 
-                    dict[type] = res = MakePointer(context, name, PythonOps.MakeDictFromItems(new object[] { type, "_type_" }));
+                    dict[type] = res = MakePointer(context, name, PythonOps.MakeDictFromKeyValueItems(["_type_", type]));
                 }
 
                 return res as PythonType;
@@ -317,7 +323,7 @@ namespace IronPython.Modules {
 
         public static void _check_HRESULT(int hresult) {
             if (hresult < 0) {
-                throw PythonOps.WindowsError("ctypes function returned failed HRESULT: {0:x}", (uint)hresult);
+                throw PythonOps.OSError("ctypes function returned failed HRESULT: {0:x}", (uint)hresult);
             }
         }
 
@@ -326,8 +332,8 @@ namespace IronPython.Modules {
 
         /// <summary>
         /// returns address of C instance internal buffer.
-        /// 
-        /// It is the callers responsibility to ensure that the provided instance will 
+        ///
+        /// It is the callers responsibility to ensure that the provided instance will
         /// stay alive if memory in the resulting address is to be used later.
         /// </summary>
         public static object addressof(CData data) {
@@ -361,53 +367,57 @@ namespace IronPython.Modules {
             return new NativeArgument(instance, "P");
         }
 
-        public static object call_cdeclfunction(CodeContext context, int address, PythonTuple args) {
+#nullable enable
+
+        public static object? call_cdeclfunction(CodeContext context, int address, [NotNone] PythonTuple args) {
             return call_cdeclfunction(context, new IntPtr(address), args);
         }
 
-        public static object call_cdeclfunction(CodeContext context, BigInteger address, PythonTuple args) {
+        public static object? call_cdeclfunction(CodeContext context, BigInteger address, [NotNone] PythonTuple args) {
             return call_cdeclfunction(context, new IntPtr((long)address), args);
         }
 
-        public static object call_cdeclfunction(CodeContext context, IntPtr address, PythonTuple args) {
+        public static object? call_cdeclfunction(CodeContext context, IntPtr address, [NotNone] PythonTuple args) {
             CFuncPtrType funcType = GetFunctionType(context, FUNCFLAG_CDECL);
 
             _CFuncPtr func = (_CFuncPtr)funcType.CreateInstance(context, address);
 
-            return PythonOps.CallWithArgsTuple(func, System.Array.Empty<object>(), args);
+            return PythonCalls.Call(context, func, args.ToArray());
         }
 
         public static void call_commethod() {
         }
 
-        public static object call_function(CodeContext context, int address, PythonTuple args) {
+        public static object? call_function(CodeContext context, int address, [NotNone] PythonTuple args) {
             return call_function(context, new IntPtr(address), args);
         }
 
-        public static object call_function(CodeContext context, BigInteger address, PythonTuple args) {
+        public static object? call_function(CodeContext context, BigInteger address, [NotNone] PythonTuple args) {
             return call_function(context, new IntPtr((long)address), args);
         }
 
-        public static object call_function(CodeContext context, IntPtr address, PythonTuple args) {
+        public static object? call_function(CodeContext context, IntPtr address, [NotNone] PythonTuple args) {
             CFuncPtrType funcType = GetFunctionType(context, FUNCFLAG_STDCALL);
 
             _CFuncPtr func = (_CFuncPtr)funcType.CreateInstance(context, address);
 
-            return PythonOps.CallWithArgsTuple(func, System.Array.Empty<object>(), args);
+            return PythonCalls.Call(context, func, args.ToArray());
         }
+
+#nullable restore
 
         private static CFuncPtrType GetFunctionType(CodeContext context, int flags) {
             // Ideally we should cache these...
             SimpleType resType = new SimpleType(
                 context,
                 "int",
-                PythonTuple.MakeTuple(DynamicHelpers.GetPythonTypeFromType(typeof(SimpleCData))), PythonOps.MakeHomogeneousDictFromItems(new object[] { "i", "_type_" }));
+                PythonTuple.MakeTuple(DynamicHelpers.GetPythonTypeFromType(typeof(SimpleCData))), PythonOps.MakeHomogeneousDictFromKeyValueItems(["_type_", "i"]));
 
             CFuncPtrType funcType = new CFuncPtrType(
                 context,
                 "func",
                 PythonTuple.MakeTuple(DynamicHelpers.GetPythonTypeFromType(typeof(_CFuncPtr))),
-                PythonOps.MakeHomogeneousDictFromItems(new object[] { FUNCFLAG_STDCALL, "_flags_", resType, "_restype_" }));
+                PythonOps.MakeHomogeneousDictFromKeyValueItems(["_flags_", FUNCFLAG_STDCALL, "_restype_", resType]));
             return funcType;
         }
 
@@ -465,7 +475,7 @@ namespace IronPython.Modules {
         }
 
         public static int @sizeof(PythonType/*!*/ type) {
-            if (!(type is INativeType simpleType)) {
+            if (type is not INativeType simpleType) {
                 throw PythonOps.TypeError("this type has no size");
             }
 
@@ -580,12 +590,12 @@ namespace IronPython.Modules {
 
             fieldName = pt[0] as string;
             if (fieldName == null) {
-                throw PythonOps.TypeError("first item in _fields_ tuple must be a string, got", PythonOps.GetPythonTypeName(pt[0]));
+                throw PythonOps.TypeError("first item in _fields_ tuple must be a string, got {0}", PythonOps.GetPythonTypeName(pt[0]));
             }
 
             cdata = pt[1] as INativeType;
             if (cdata == null) {
-                throw PythonOps.TypeError("second item in _fields_ tuple must be a C type, got {0}", PythonOps.GetPythonTypeName(pt[0]));
+                throw PythonOps.TypeError("second item in _fields_ tuple must be a C type, got {0}", PythonOps.GetPythonTypeName(pt[1]));
             } else if (cdata == type) {
                 throw StructureCannotContainSelf();
             }
@@ -597,21 +607,17 @@ namespace IronPython.Modules {
             if (pt.Count != 3) {
                 bitCount = null;
             } else {
-                bitCount = CheckBits(cdata, pt);
+                bitCount = Converter.ConvertToInt32(pt[2]);
+                CheckBits(fieldName, cdata, bitCount.Value);
             }
         }
 
         /// <summary>
         /// Verifies that the provided bit field settings are valid for this type.
         /// </summary>
-        private static int CheckBits(INativeType cdata, PythonTuple pt) {
-            int bitCount = Converter.ConvertToInt32(pt[2]);
-
-            if (!(cdata is SimpleType simpType)) {
-                throw PythonOps.TypeError("bit fields not allowed for type {0}", ((PythonType)cdata).Name);
-            }
-
-            switch (simpType._type) {
+        private static void CheckBits(string fieldName, INativeType cdata, int bitCount) {
+            switch ((cdata as SimpleType)?._type) {
+                case null:
                 case SimpleTypeKind.Object:
                 case SimpleTypeKind.Pointer:
                 case SimpleTypeKind.Single:
@@ -620,21 +626,21 @@ namespace IronPython.Modules {
                 case SimpleTypeKind.CharPointer:
                 case SimpleTypeKind.WChar:
                 case SimpleTypeKind.WCharPointer:
+                case SimpleTypeKind.BStr:
                     throw PythonOps.TypeError("bit fields not allowed for type {0}", ((PythonType)cdata).Name);
             }
 
             if (bitCount <= 0 || bitCount > cdata.Size * 8) {
-                throw PythonOps.ValueError("number of bits invalid for bit field");
+                throw PythonOps.ValueError("number of bits invalid for bit field '{0}'", fieldName);
             }
-            return bitCount;
         }
 
         /// <summary>
         /// Shared helper to get the _fields_ list for struct/union and validate it.
         /// </summary>
         private static IList<object>/*!*/ GetFieldsList(object fields) {
-            if (!(fields is IList<object> list)) {
-                throw PythonOps.TypeError("class must be a sequence of pairs");
+            if (fields is not IList<object> list) {
+                throw PythonOps.TypeError("'_fields_' must be a sequence of (name, C type) pairs");
             }
             return list;
         }

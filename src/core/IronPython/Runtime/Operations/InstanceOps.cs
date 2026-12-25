@@ -205,6 +205,68 @@ namespace IronPython.Runtime.Operations {
 
         #endregion
 
+        #region Async Interop
+
+        /// <summary>
+        /// Provides the implementation of __await__ for <see cref="System.Threading.Tasks.Task"/>.
+        /// </summary>
+        public static object TaskAwaitMethod(System.Threading.Tasks.Task self) {
+            return new TaskAwaitable(self);
+        }
+
+        /// <summary>
+        /// Provides the implementation of __await__ for <see cref="System.Threading.Tasks.Task{T}"/>.
+        /// </summary>
+        public static object TaskAwaitMethodGeneric<T>(System.Threading.Tasks.Task<T> self) {
+            return new TaskAwaitable<T>(self);
+        }
+
+#if NET
+        /// <summary>
+        /// Provides the implementation of __await__ for <see cref="System.Threading.Tasks.ValueTask"/>.
+        /// </summary>
+        public static object ValueTaskAwaitMethod(System.Threading.Tasks.ValueTask self) {
+            return new ValueTaskAwaitable(self);
+        }
+
+        /// <summary>
+        /// Provides the implementation of __await__ for <see cref="System.Threading.Tasks.ValueTask{T}"/>.
+        /// </summary>
+        public static object ValueTaskAwaitMethodGeneric<T>(System.Threading.Tasks.ValueTask<T> self) {
+            return new ValueTaskAwaitable<T>(self);
+        }
+
+        /// <summary>
+        /// Provides the implementation of __aiter__ for <see cref="IAsyncEnumerable{T}"/>.
+        /// </summary>
+        public static object AsyncIterMethod<T>(System.Collections.Generic.IAsyncEnumerable<T> self) {
+            return new AsyncEnumeratorWrapper<T>(self.GetAsyncEnumerator());
+        }
+
+        /// <summary>
+        /// Provides the implementation of __aenter__ for objects implementing <see cref="System.IAsyncDisposable"/>.
+        /// IAsyncDisposable has no async-enter step — entering just yields the resource itself, wrapped in an
+        /// already-completed Task so the desugared <c>await mgr.__aenter__()</c> resolves to <c>self</c>.
+        /// </summary>
+        public static object AEnterMethod(System.IAsyncDisposable self) {
+            // Task<object> is the same runtime type as Task<object?>, so AsTaskForAwait's
+            // Task<object?> fast path picks it up. (InstanceOps isn't a #nullable context.)
+            return System.Threading.Tasks.Task.FromResult<object>(self);
+        }
+
+        /// <summary>
+        /// Provides the implementation of __aexit__ for objects implementing <see cref="System.IAsyncDisposable"/>.
+        /// Calls <see cref="System.IAsyncDisposable.DisposeAsync"/>; the returned ValueTask is awaited by the
+        /// desugared <c>await mgr.__aexit__(...)</c>. Returns a falsy result (the ValueTask completes with no
+        /// value) so the exception, if any, is not suppressed.
+        /// </summary>
+        public static object AExitMethod(System.IAsyncDisposable self, object exc_type, object exc_value, object exc_back) {
+            return self.DisposeAsync().AsTask();
+        }
+#endif
+
+        #endregion
+
         /// <summary>
         /// __dir__(self) -> Returns the list of members defined on a foreign IDynamicMetaObjectProvider.
         /// </summary>

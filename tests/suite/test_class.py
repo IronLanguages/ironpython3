@@ -2167,7 +2167,7 @@ class ClassTest(IronPythonTestCase):
             y = x.throws
         except AttributeError as ex:
             self.assertEqual(ex.args, ('catch me',))
-        else: Fail("should have thrown")
+        else: self.fail("should have thrown")
 
     def test_descriptor_meta_magic(self):
         class valueDescriptor(object):
@@ -3267,5 +3267,126 @@ class ClassTest(IronPythonTestCase):
 
         self.assertEqual(C.b, 10)
         self.assertEqual(x, 10)
+
+    def test_reverse_operator_returning_not_implemented(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1479
+        import operator
+        calls = []
+        def subclass(base, name):
+            def method(self, other):
+                calls.append(name)
+                return NotImplemented
+            return type('sub', (base,), {name: method})
+
+        operators = ('add', 'sub', 'mul', 'truediv', 'floordiv', 'mod', 'pow', 'and_', 'or_', 'xor', 'lshift', 'rshift')
+        for name in operators:
+            op = getattr(operator, name)
+            sub = subclass(int, '__r%s__' % name.rstrip('_'))
+            for left in (6, 2**70):
+                del calls[:]
+                self.assertEqual(op(left, sub(2)), op(left, 2))
+                self.assertEqual(len(calls), 1) # the reverse operator is tried first
+
+        for name in ('add', 'sub', 'mul', 'truediv'):
+            sub = subclass(float, '__r%s__' % name)
+            self.assertEqual(getattr(operator, name)(6.0, sub(2.0)), getattr(operator, name)(6.0, 2.0))
+
+        for left, right in (([1], [2]), ((1,), (2,)), (b'a', b'b')):
+            del calls[:]
+            self.assertEqual(left + subclass(type(right), '__radd__')(right), left + right)
+            self.assertEqual(calls, ['__radd__'])
+
+        # nothing to fall back to
+        class R:
+            def __radd__(self, other): return NotImplemented
+        for left in (1, 'a', [1], (), R()):
+            with self.assertRaises(TypeError):
+                left + R()
+
+    def test_private_function_and_class_names(self):
+        # the variable a private function or class is bound to is mangled, but not its __name__
+        def decorator(f): return f
+
+        class _C:
+            def __method(self): return 'method'
+            @decorator
+            def __decorated(self): pass
+            async def __coroutine(self): pass
+
+            class __Nested:
+                def set(self):
+                    self.__x = 1
+                    return self
+
+            def run(self):
+                def __function(): pass
+                class __Local:
+                    def set(self):
+                        self.__y = 2
+                        return self
+                coroutine = self.__coroutine()
+                coroutine.close()
+                return (__function.__name__, __Local.__name__, coroutine.__name__, self.__method(),
+                        sorted(vars(__Local().set())), sorted(vars(_C.__Nested().set())))
+
+        for name in ('method', 'decorated', 'coroutine'):
+            self.assertEqual(getattr(_C, '_C__' + name).__name__, '__' + name)
+        self.assertEqual(_C._C__Nested.__name__, '__Nested')
+        self.assertEqual(_C().run(), ('__function', '__Local', '__coroutine', 'method', ['_Local__y'], ['_Nested__x']))
+
+    def test_private_names_in_fstrings(self):
+        # https://github.com/IronLanguages/ironpython3/issues/1421
+        class C:
+            __a = 'class attribute'
+            from_body = f"{__a}"
+
+            def __init__(self):
+                self.__x = 1
+                self.__w = 5
+
+            def __m(self):
+                return 'method'
+
+            def run(self):
+                __y = 2
+                def inner():
+                    return f"{__y}{self.__x}"
+                return [f"{self.__x}", f"{__y}", f"{self.__x!r}", f"{self.__x:{self.__w}}", f"{self.__m()}",
+                        f"{f'{self.__x}'}", f"{(lambda __z: __z + self.__x)(1)}", f"{self.__class__.__name__}", inner()]
+
+        self.assertEqual(C.from_body, 'class attribute')
+        self.assertEqual(C().run(), ['1', '2', '1', '    1', 'method', '1', '2', 'C', '21'])
+
+        # the mangling follows the innermost class and ignores its leading underscores
+        class _Outer:
+            class _Inner:
+                def run(self):
+                    self.__n = 3
+                    return f"{self.__n}"
+
+            def run(self):
+                self.__o = 4
+                return f"{self.__o}"
+
+        inner, outer = _Outer._Inner(), _Outer()
+        self.assertEqual(inner.run(), '3')
+        self.assertEqual(outer.run(), '4')
+        self.assertIn('_Inner__n', vars(inner))
+        self.assertIn('_Outer__o', vars(outer))
+
+    def test_reduce_super(self):
+        import copy
+
+        class C:
+            def __init__(self):
+                self.x = 1
+
+            def __reduce__(self):
+                return super().__reduce__()
+
+        c = C()
+        self.assertEqual(c.__reduce__(), object.__reduce__(c))
+        self.assertEqual(copy.copy(c).x, 1)
+        self.assertEqual(copy.deepcopy(c).x, 1)
 
 run_test(__name__)

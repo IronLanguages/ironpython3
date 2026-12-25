@@ -19,9 +19,6 @@ using System.Security.Policy;
 #endif
 using System.Text;
 using System.Threading;
-#if FEATURE_WPF
-using System.Windows.Markup;
-#endif
 
 using Microsoft.Scripting;
 using Microsoft.Scripting.Generation;
@@ -37,10 +34,6 @@ using IronPython.Runtime.Types;
 
 using NUnit.Framework;
 
-
-#if FEATURE_WPF
-using DependencyObject = System.Windows.DependencyObject;
-#endif
 
 [assembly: ExtensionType(typeof(IronPythonTest.IFooable), typeof(IronPythonTest.FooableExtensions))]
 namespace IronPythonTest {
@@ -70,113 +63,6 @@ namespace IronPythonTest {
                 current = Path.GetDirectoryName(current);
             }
             return string.Empty;
-        }
-    }
-
-    public static class TestHelpers {
-        public static LanguageContext GetContext(CodeContext context) {
-            return context.LanguageContext;
-        }
-
-        public static int HashObject(object o) {
-            return o.GetHashCode();
-        }
-    }
-
-    public delegate int IntIntDelegate(int arg);
-    public delegate string RefStrDelegate(ref string arg);
-    public delegate int RefIntDelegate(ref int arg);
-    public delegate T GenericDelegate<T, U, V>(U arg1, V arg2);
-
-#if FEATURE_WPF
-    [ContentProperty("Content")]
-    public class XamlTestObject : DependencyObject {
-        public event IntIntDelegate Event;
-        public int Method(int arg) {
-            if (Event != null)
-                return Event(arg);
-
-            return -1;
-        }
-
-        public object Content {
-            get;
-            set;
-        }
-    }
-
-    [ContentProperty("Content")]
-    [RuntimeNameProperty("MyName")]
-    public class InnerXamlTextObject : DependencyObject {
-        public object Content {
-            get;
-            set;
-        }
-
-        public string MyName {
-            get;
-            set;
-        }
-    }
-
-    [ContentProperty("Content")]
-    [RuntimeNameProperty("Name")]
-    public class InnerXamlTextObject2 : DependencyObject {
-        public object Content {
-            get;
-            set;
-        }
-
-        public string Name {
-            get;
-            set;
-        }
-    }
-#endif
-
-    public class ClsPart {
-        public int Field;
-        private int m_property;
-        public int Property { get { return m_property; } set { m_property = value; } }
-        public event IntIntDelegate Event;
-        public int Method(int arg) {
-            if (Event != null)
-                return Event(arg);
-            else
-                return -1;
-        }
-
-        // Private members
-#pragma warning disable 169
-        // This field is accessed from the test
-        private int privateField;
-        private int privateProperty { get { return m_property; } set { m_property = value; } }
-        private event IntIntDelegate privateEvent;
-        private int privateMethod(int arg) {
-            if (privateEvent != null)
-                return privateEvent(arg);
-            else
-                return -1;
-        }
-        private static int privateStaticMethod() {
-            return 100;
-        }
-#pragma warning restore 169
-    }
-
-    internal class InternalClsPart {
-#pragma warning disable 649
-        // This field is accessed from the test
-        internal int Field;
-#pragma warning restore 649
-        private int m_property;
-        internal int Property { get { return m_property; } set { m_property = value; } }
-        internal event IntIntDelegate Event;
-        internal int Method(int arg) {
-            if (Event != null)
-                return Event(arg);
-            else
-                return -1;
         }
     }
 
@@ -422,7 +308,7 @@ x = 42", scope);
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 #endif
             // This test file is encoded in Windows codepage 1251 (Cyrilic) but lacks a magic comment (PEP-263)
-            string fileName = Path.Combine(Path.Combine(Common.ScriptTestDirectory, "encoded_files"), "cp20472.py");
+            string fileName = Path.Combine(Common.ScriptTestDirectory, "encoded_files", "cp20472.py");
             try {
                 _pe.CreateScriptSourceFromFile(fileName).Compile();
 
@@ -1682,7 +1568,7 @@ range = range
         [Test]
         public void ScenarioObjectOperations() {
             var ops = _pe.Operations;
-            Assert.That(ops.Format(new PythonTuple(new object[] { 1, 2, 3 })), Is.EqualTo("(1, 2, 3)"));
+            Assert.That(ops.Format(PythonTuple.Make(new object[] { 1, 2, 3 })), Is.EqualTo("(1, 2, 3)"));
 
             var scope = _pe.CreateScope();
             scope.SetVariable("ops", ops);
@@ -1738,6 +1624,21 @@ class foo(object):
             var code = _pe.CreateScriptSourceFromString("def f():\r\n \r\n print(1)", SourceCodeKind.InteractiveCode);
 
             Assert.That(ScriptCodeParseResult.IncompleteStatement, Is.EqualTo(code.GetCodeProperties()));
+        }
+
+        [Test]
+        public void ScenarioInteractiveIncompleteGrouping() {
+            // unclosed groupings or line continuations inside a block are incomplete, not invalid
+            foreach (var text in new[] {
+                "def test():\n    t = (1,\n",
+                "if 1:\n    t = [1,\n",
+                "def f():\n    x = {1:\n",
+                "def f():\n    return (1,\n\n",
+                "def f():\n    x = 1 + \\\n",
+            }) {
+                var code = _pe.CreateScriptSourceFromString(text, SourceCodeKind.InteractiveCode);
+                Assert.That(code.GetCodeProperties(), Is.EqualTo(ScriptCodeParseResult.IncompleteStatement), text);
+            }
         }
 
         public delegate int CP19724Delegate(double p1);
@@ -2789,30 +2690,6 @@ if r.sum != 110:
     public static class FooableExtensions {
         public static string Bar(IFooable self) {
             return "Bar Called";
-        }
-    }
-
-    [PythonHiddenBaseClass]
-    public class HiddenBase {
-        public void Inaccessible() {
-        }
-    }
-
-    public class DerivedFromHiddenBase : HiddenBase {
-        public int Accessible() {
-            return 42;
-        }
-    }
-
-    public class GenericProperty<T> {
-        private T _value;
-        public T Value {
-            get {
-                return this._value;
-            }
-            set {
-                this._value = value;
-            }
         }
     }
 }

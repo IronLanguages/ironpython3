@@ -27,8 +27,6 @@ namespace IronPython.Compiler.Ast {
     using AstUtils = Microsoft.Scripting.Ast.Utils;
 
     public abstract class ScopeStatement : Statement {
-        private bool _forceCompile;                 // true if this scope should always be compiled
-
         private FunctionCode? _funcCode;            // the function code object created for this scope
 
         private ClosureInfo[]? _closureVariables;                       // closed over variables, bool indicates if we accessed it in this scope.
@@ -56,6 +54,16 @@ namespace IronPython.Compiler.Ast {
         internal bool ContainsExceptionHandling { get; set; }
 
         internal virtual bool IsGeneratorMethod => false;
+
+        /// <summary>
+        ///   Whether the code declares <see cref="Node.LineNumberExpression"/> around its body (see <see cref="WrapScopeStatements"/>).
+        ///   Only then can the code store its current line in it, and its frame publish it (see <see cref="Node.AddFrame"/>).
+        /// </summary>
+        /// <remarks>
+        ///   <see cref="Node.LineNumberExpression"/> is a single variable shared by all code. In code that doesn't declare it, a reference
+        ///   to it binds to the variable of an enclosing code that does, which the compiler then hoists into a closure.
+        /// </remarks>
+        internal abstract bool HasLineNumber { get; }
 
         /// <summary>
         /// The variable used to hold out parents closure tuple in our local scope.
@@ -95,6 +103,36 @@ namespace IronPython.Compiler.Ast {
         internal bool ContainsSuperCall { get; set; }
 
         public virtual string Name => "<unknown scope>";
+
+        private string? _qualifiedName;
+
+        /// <summary>
+        /// The qualified name of the scope as defined by PEP 3155, e.g. <c>Class.method</c>
+        /// or <c>function.&lt;locals&gt;.inner</c>.
+        /// </summary>
+        internal virtual string QualifiedName => _qualifiedName ??= GetQualifiedName();
+
+        private string GetQualifiedName() {
+            if (IsGlobal) return Name; // the code of a module has no enclosing scope
+
+            string name = this is FunctionDefinition { IsLambda: true } ? "<lambda>" : Name;
+
+            // a name declared global in the enclosing scope is not qualified
+            PythonVariable? variable = this switch {
+                FunctionDefinition function => function.PythonVariable,
+                ClassDefinition @class => @class.PythonVariable,
+                _ => null,
+            };
+            if (variable?.Kind == VariableKind.Global) return name;
+
+            ScopeStatement parent = Parent;
+            return parent switch {
+                // like in CPython, there is no <locals> for the scopes of comprehensions and generator expressions
+                FunctionDefinition { IsGeneratorExpression: false } => parent.QualifiedName + ".<locals>." + name,
+                FunctionDefinition or ClassDefinition or ComprehensionScope => parent.QualifiedName + "." + name,
+                _ => name,
+            };
+        }
 
         internal virtual string Filename => GlobalParent.SourceUnit.Path ?? "<string>";
 
@@ -165,22 +203,7 @@ namespace IronPython.Compiler.Ast {
             }
         }
 
-        internal bool ShouldInterpret {
-            get {
-                if (_forceCompile) {
-                    return false;
-                }
-                if (GlobalParent.CompilationMode == CompilationMode.Lookup) {
-                    return true;
-                }
-                CompilerContext context = GlobalParent.CompilerContext;
-
-                return ((PythonContext)context.SourceUnit.LanguageContext).ShouldInterpret((PythonCompilerOptions)context.Options, context.SourceUnit);
-            }
-            set {
-                _forceCompile = !value;
-            }
-        }
+        internal bool ShouldInterpret => PyContext.ShouldInterpret(GlobalParent);
 
         internal string AddReferencedGlobal(string name) {
             _globalVars ??= new List<string>();
@@ -487,6 +510,48 @@ namespace IronPython.Compiler.Ast {
         #region Runtime Line Number Tracing
 
         /// <summary>
+        /// Runs <paramref name="onCatch"/> for any exception <paramref name="body"/> throws, then
+        /// rethrows that exception after the catch block has exited.
+        /// </summary>
+        /// <remarks>
+        /// Equivalent to <c>catch (Exception e) { onCatch; throw; }</c>, except that the rethrow
+        /// happens outside the catch block (see <c>PythonOps.RethrowDeferredException</c>),
+        /// so unwinding a deep Python call chain does not overflow the stack.
+        /// </remarks>
+        internal static MSAst.Expression/*!*/ RethrowAfterCatch(MSAst.Expression/*!*/ body, MSAst.ParameterExpression/*!*/ caught, MSAst.Expression/*!*/ onCatch) {
+            MSAst.ParameterExpression pending = Ast.Variable(typeof(Exception), "$pendingException");
+            MSAst.Expression tryCatch = Ast.TryCatch(
+                body,
+                Ast.Catch(
+                    caught,
+                    Ast.Block(
+                        onCatch,
+                        Ast.Assign(pending, caught),
+                        Ast.Default(body.Type)
+                    )
+                )
+            );
+            MSAst.Expression rethrow = Ast.IfThen(
+                Ast.NotEqual(pending, AstUtils.Constant(null, typeof(Exception))),
+                new DeferredRethrowExpression(pending)
+            );
+            MSAst.Expression clearPending = Ast.Assign(pending, AstUtils.Constant(null, typeof(Exception)));
+
+            if (body.Type == typeof(void)) {
+                return Ast.Block(new[] { pending }, clearPending, tryCatch, rethrow);
+            }
+
+            MSAst.ParameterExpression result = Ast.Variable(body.Type, "$result");
+            return Ast.Block(
+                new[] { pending, result },
+                clearPending,
+                Ast.Assign(result, tryCatch),
+                rethrow,
+                result
+            );
+        }
+
+        /// <summary>
         /// Gets the expression for updating the dynamic stack trace at runtime when an
         /// exception is thrown.
         /// </summary>
@@ -536,19 +601,17 @@ namespace IronPython.Compiler.Ast {
         /// exception handling.  This ensures the line number is updated as the stack is unwound.
         /// </summary>
         internal MSAst.Expression/*!*/ WrapScopeStatements(MSAst.Expression/*!*/ body, bool canThrow) {
+            // The handler reads the line number.
+            Debug.Assert(!canThrow || HasLineNumber);
+
             if (canThrow) {
+                body = RethrowAfterCatch(body, _catchException, GetUpdateTrackbackExpression(_catchException));
+            }
+
+            if (HasLineNumber) {
                 body = Ast.Block(
                     new[] { LineNumberExpression, LineNumberUpdated },
-                    Ast.TryCatch(
-                        body,
-                        Ast.Catch(
-                            _catchException,
-                            Ast.Block(
-                                GetUpdateTrackbackExpression(_catchException),
-                                Ast.Rethrow(body.Type)
-                            )
-                        )
-                    )
+                    body
                 );
             }
 

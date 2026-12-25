@@ -2,6 +2,7 @@
 # The .NET Foundation licenses this file to you under the Apache 2.0 License.
 # See the LICENSE file in the project root for more information.
 
+import importlib
 import sys
 import unittest
 
@@ -481,7 +482,7 @@ class NameBindingTest(IronPythonTestCase):
         else:
             self.fail("%s: expected unassigned variable exception, but no exception caught" % function.__name__)
 
-    def _test_attribute_error(function, *args):
+    def _test_attribute_error(self, function, *args):
         try:
             function(*args)
         except AttributeError:
@@ -516,6 +517,15 @@ class NameBindingTest(IronPythonTestCase):
         """assigned to self"""
         def test():
             undefined = undefined
+
+        self._test_undefined(test)
+
+    def test_undefined_after_default(self):
+        """defaults and annotations are evaluated in the enclosing scope"""
+        undefined = 1
+        def test(x=undefined, y: undefined = None):
+            x = undefined
+            undefined = 1           # create local binding
 
         self._test_undefined(test)
 
@@ -712,6 +722,31 @@ class NameBindingTest(IronPythonTestCase):
 
         self._test_undefined(test)
 
+    def test_except_target_deleted(self):
+        """the except target is deleted at the end of the handler"""
+        def test():
+            undefined = 1
+            try:
+                raise ValueError
+            except ValueError as undefined:
+                pass
+            x = undefined
+
+        self._test_undefined(test)
+
+        def test():
+            undefined = 1
+            def inner():
+                nonlocal undefined
+                try:
+                    raise ValueError
+                except ValueError as undefined:
+                    pass
+            inner()
+            x = undefined
+
+        self._test_undefined(test)
+
     def test_bound_by_import(self):
         """bound by import statement"""
         def test():
@@ -882,6 +917,23 @@ class NameBindingTest(IronPythonTestCase):
             undefined = 1
 
         self._test_undefined(test)
+
+    def test_loop_body_not_run(self):
+        def test_while(c):
+            while c:
+                undefined = 1
+                c = False
+            return undefined
+
+        def test_for(c):
+            for _ in c:
+                undefined = 1
+            return undefined
+
+        self.assertEqual(test_while(True), 1)
+        self._test_undefined(test_while, False)
+        self.assertEqual(test_for([0]), 1)
+        self._test_undefined(test_for, [])
 
     def test_del_local_var(self):
         result = "Failed"
@@ -1068,6 +1120,7 @@ class NameBindingTest(IronPythonTestCase):
             fname = module_name + '.py'
             with open(fname, 'w+') as f:
                 f.write('foo = 42')
+            importlib.invalidate_caches()
             try:
                 with path_modifier('.'):
                     foo = __import__(module_name).foo

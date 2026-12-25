@@ -10,10 +10,10 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.ExceptionServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 
-using IronPython;
 using IronPython.Hosting;
 using IronPython.Runtime;
 using IronPython.Runtime.Exceptions;
@@ -44,6 +44,14 @@ namespace IronPythonTest.Cases {
         }
 
         private static readonly string IRONPYTHONPATH = GetIronPythonPath();
+
+        static CaseExecuter() {
+            // Mono writes runtime warnings to stdout (e.g. "abort_threads: Failed aborting id" during shutdown),
+            // which breaks tests that check the output of child processes
+            if (ClrModule.IsMono && !RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MONO_LOG_DEST"))) {
+                Environment.SetEnvironmentVariable("MONO_LOG_DEST", "/dev/null");
+            }
+        }
 
         private ScriptEngine defaultEngine;
 
@@ -148,6 +156,11 @@ namespace IronPythonTest.Cases {
             return string.Empty;
         }
 
+        // the module name of a StdLib file, for packages with relative imports to run with -m
+        private static string GetModuleName(string path) {
+            return Path.GetRelativePath(IRONPYTHONPATH, Path.ChangeExtension(path, null)).Replace(Path.DirectorySeparatorChar, '.');
+        }
+
         private string ReplaceVariables(string input, Dictionary<string, string> replacements) {
             Regex variableRegex = new Regex(@"\$\(([^}]+)\)", RegexOptions.Compiled);
 
@@ -180,7 +193,8 @@ namespace IronPythonTest.Cases {
             int exitCode = -1;
             var argReplacements = new Dictionary<string, string>() {
                 { "TEST_FILE", testcase.Path },
-                { "TEST_FILE_DIR", Path.GetDirectoryName(testcase.Path) }
+                { "TEST_FILE_DIR", Path.GetDirectoryName(testcase.Path) },
+                { "TEST_MODULE", GetModuleName(testcase.Path) }
             };
 
             var wdReplacements = new Dictionary<string, string>() {
@@ -290,7 +304,9 @@ namespace IronPythonTest.Cases {
                 engine.GetSysModule().SetVariable("argv", PythonList.FromArrayNoCopy(new object[] { source.Path }));
                 var compiledCode = source.Compile(new IronPython.Compiler.PythonCompilerOptions() { ModuleName = "__main__" });
 
-                int res = 0;
+                ExceptionDispatchInfo exceptionInfo = null;
+
+                int res = -1;
                 int maxStackSize = 2 * 1024 * 1024; // 2 MiB
                 var thread = new Thread(() => {
                     try {
@@ -301,12 +317,12 @@ namespace IronPythonTest.Cases {
                         #pragma warning disable SYSLIB0006 // 'Thread.ResetAbort is not supported and throws PlatformNotSupportedException.' 
                         Thread.ResetAbort();
                         #pragma warning restore SYSLIB0006
-                    } catch (Exception ex) when (ex.GetPythonException() is not null and var pex) {
-                        if (DynamicHelpers.GetPythonType(pex).Name == "SkipTest") {
+                    } catch (Exception ex) {
+                        if (ex.GetPythonException() is object pex && DynamicHelpers.GetPythonType(pex).Name == "SkipTest") {
                             NUnit.Framework.TestContext.Progress.WriteLine($"Test {testcase.Name} skipped: {pex}");
                             res = 0;
                         } else {
-                            throw;
+                            exceptionInfo = ExceptionDispatchInfo.Capture(ex);
                         }
                     }
                 }, maxStackSize) {
@@ -324,6 +340,9 @@ namespace IronPythonTest.Cases {
                     NUnit.Framework.TestContext.Error.WriteLine($"{testcase.Name} timed out after {testcase.Options.Timeout / 1000.0} seconds.");
                     return -1;
                 }
+
+                exceptionInfo?.Throw();
+
                 return res;
             } finally {
                 Environment.CurrentDirectory = cwd;

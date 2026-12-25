@@ -15,12 +15,12 @@ namespace IronPython.Compiler.Ast {
     using Ast = MSAst.Expression;
 
     public class YieldFromExpression : Expression {
-        private readonly Statement statement;
-        private readonly NameExpression result;
+        private readonly Statement _statement;
+        private readonly NameExpression _result;
 
         public YieldFromExpression(Expression expression) {
-            statement = GenYieldFromStatement(expression);
-            result = new NameExpression("__yieldfromprefix_r") { Parent = expression.Parent };
+            _statement = GenYieldFromStatement(expression);
+            _result = new NameExpression("__yieldfromprefix_r");
 
             Expression = expression;
         }
@@ -73,27 +73,26 @@ else:
         private static Statement GenYieldFromStatement(Expression expression) {
             var expr = Modules._ast.ConvertToPythonAst(Runtime.DefaultContext.Default, yieldFromAst, "").Body;
             Modules._ast._containsYield = false; // reset state of _ast module
-            expr.Parent = expression.Parent;
 
             return new SuiteStatement(new[] {
-                new AssignmentStatement(new[] { new NameExpression("__yieldfromprefix_EXPR") { Parent = expression.Parent } }, expression) { Parent = expression.Parent },
+                new AssignmentStatement(new[] { new NameExpression("__yieldfromprefix_EXPR") }, expression),
                     expr
-                }) { Parent = expression.Parent };
+                });
         }
 
         public override MSAst.Expression Reduce() {
             return Ast.Block(
                 typeof(object),
-                statement,
-                AstUtils.Convert(result, typeof(object))
+                _statement,
+                AstUtils.Convert(_result, typeof(object))
             ).Reduce();
         }
 
         public override void Walk(PythonWalker walker) {
             if (walker.Walk(this)) {
-                Expression?.Walk(walker);
-                statement.Walk(walker);
-                result.Walk(walker);
+                // Expression is already walked as part of statement so skip it
+                _statement.Walk(walker);
+                _result.Walk(walker);
             }
             walker.PostWalk(this);
         }

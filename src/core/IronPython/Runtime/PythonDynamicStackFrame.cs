@@ -31,14 +31,14 @@ namespace IronPython.Runtime {
         }
 
         private static MethodBase GetMethod(CodeContext context, FunctionCode funcCode) {
-            MethodBase method;
             Debug.Assert(funcCode._normalDelegate != null || funcCode._tracingDelegate != null);
-            if (!context.LanguageContext.EnableTracing || funcCode._tracingDelegate == null) {
-                method = funcCode._normalDelegate.GetMethodInfo();
-            } else {
-                method = funcCode._tracingDelegate.GetMethodInfo();
-            }
-            return method;
+            // Code first called while tracing has only its tracing delegate until it is called without tracing,
+            // and tracing can stop while it runs (sys.settrace(None), as pdb's continue does).
+            Delegate target = context.LanguageContext.EnableTracing ?
+                funcCode._tracingDelegate ?? funcCode._normalDelegate
+                :
+                funcCode._normalDelegate ?? funcCode._tracingDelegate;
+            return target.GetMethodInfo();
         }
 
 

@@ -100,6 +100,10 @@ def test_compile(self):
     self.assertRaises(SyntaxError, compile, "for x in : print(x)", "Error", "eval")
     self.assertRaises(SyntaxError, compile, "for x in : print(x)", "Error", "single")
 
+    # invalid for targets - https://github.com/IronLanguages/ironpython3/issues/1613
+    for code in ["for int(i) in (): pass", "for 1 in (): pass", "for x + 1 in y: pass", "for (x + 1) in y: pass", "for x, (y + 1) in z: pass", "[0 for f() in y]", "(0 for (x + 1) in y)", "async def f():\n    async for x + 1 in y: pass"]:
+        self.assertRaises(SyntaxError, compile, code, "Error", "exec")
+
     # empty backquote
     self.assertRaises(SyntaxError, compile, "``", "Error", "exec")
     self.assertRaises(SyntaxError, compile, "``", "Error", "eval")
@@ -121,15 +125,20 @@ def test_compile(self):
     self.assertRaises(SyntaxError, compile, "x <= ", "Error", "exec")
     self.assertRaises(SyntaxError, compile, "x <= ", "Error", "eval")
     self.assertRaises(SyntaxError, compile, "x <= ", "Error", "single")
-    #indentation errors - BUG 864
+    # indentation errors - BUG 864
     self.assertRaises(IndentationError if is_cli or sys.version_info >= (3,9) else SyntaxError, compile, "class C:\nx=2\n", "Error", "exec")
     self.assertRaises(IndentationError if sys.version_info >= (3,9) else SyntaxError, compile, "class C:\n\n", "Error", "single")
 
-    #allow \f
+    # allow \f
     compile('\f\f\f\f\fclass C:\f\f\f pass', 'ok', 'exec')
     compile('\f\f\f\f\fclass C:\n\f\f\f    print("hello")\n\f\f\f\f\f\f\f\f\f\f    print("goodbye")', 'ok', 'exec')
     compile('class C:\n\f\f\f    print("hello")\n\f\f\f\f\f\f\f\f\f\f    print("goodbye")', 'ok', 'exec')
     compile('class \f\f\f\fC:\n\f    print("hello")\n\f\f\f\f\f\f\f\f\f\f    print("goodbye")', 'ok', 'exec')
+    compile('if True:\n\t\f    pass\n', 'ok', 'exec')
+
+    # mixed indentation
+    self.assertRaises(TabError, compile, 'if True:\n  \tpass\n\tpass\n', 'Error', 'exec')
+    compile('if True:\n  \tpass\n  \tpass\n', 'ok', 'exec')
 
     # multiline expression passed to exec (positive test)
     s = """
@@ -449,6 +458,74 @@ class SyntaxTest(IronPythonTestCase):
             yield 42
             return
 
+    def test_misplaced_yield(self):
+        import ast
+
+        def check_error(code, msg, lineno):
+            run_compile_test(self, code, msg, lineno)
+
+            # the yield placement check happens after parsing so the AST can still be generated
+            tree = compile(code, "<ast>", "exec", ast.PyCF_ONLY_AST)
+            self.assertIsInstance(tree, ast.Module)
+
+            # compiling the AST object performs the check
+            with self.assertRaises(SyntaxError) as cm:
+                compile(tree, "<ast>", "exec")
+            self.assertEqual(cm.exception.msg, msg)
+
+        def check_valid(code):
+            compile(code, "", "exec")
+            compile(ast.parse(code), "", "exec")
+
+        yield_from_msg = "'yield from' outside function" if sys.version_info >= (3,12) else "'yield' outside function"
+
+        tests = [
+            ("(yield)", "'yield' outside function", 1),
+            ("x = (yield 1)", "'yield' outside function", 1),
+            ("(yield from x)", yield_from_msg, 1),
+            ("x = 1\nyield x", "'yield' outside function", 2),
+            ("yield from x", yield_from_msg, 1),
+            ("class C:\n    (yield)", "'yield' outside function", 2),
+            ("class C:\n    yield from x", yield_from_msg, 2),
+            ("def f():\n    class C:\n        yield", "'yield' outside function", 3),
+        ]
+
+        for code, msg, lineno in tests:
+            with self.subTest(code=code):
+                check_error(code, msg, lineno)
+
+        # yield inside a comprehension is a SyntaxError in Python 3.8+, IronPython never supported it
+        tests = [
+            ("[(yield) for x in y]", "'yield' inside list comprehension", 1),
+            ("def f():\n    [(yield) for x in y]", "'yield' inside list comprehension", 2),
+            ("def f():\n    [x for x in y if (yield)]", "'yield' inside list comprehension", 2),
+            ("def f():\n    [x for y in z for x in (yield)]", "'yield' inside list comprehension", 2),
+            ("def f():\n    [(yield from x) for x in y]", "'yield' inside list comprehension", 2),
+            ("def f():\n    {(yield) for x in y}", "'yield' inside set comprehension", 2),
+            ("def f():\n    {x: (yield) for x in y}", "'yield' inside dict comprehension", 2),
+        ]
+
+        for code, msg, lineno in tests:
+            with self.subTest(code=code):
+                if is_cli or sys.version_info >= (3,8):
+                    check_error(code, msg, lineno)
+                else:
+                    check_valid(code)
+
+        # valid placements
+        tests = [
+            "def f(): (yield)",
+            "def f(): yield from x",
+            "lambda: (yield)",
+            "class C:\n    def f(self): yield",
+            "def f():\n    [x for x in (yield)]",
+            "def f():\n    {x for x in (yield from y)}",
+        ]
+
+        for code in tests:
+            with self.subTest(code=code):
+                check_valid(code)
+
     def test_return_from_finally(self):
         # compile function which returns from finally, but does not yield from finally.
         c = compile("def f():\n    try:\n        pass\n    finally:\n        return 1", "", "exec")
@@ -493,7 +570,7 @@ class SyntaxTest(IronPythonTestCase):
         except AssertionError as e:
             self.assertEqual(e.args[0], "This one")
         else:
-            Fail("Expected AssertionError, got none")
+            self.fail("Expected AssertionError, got none")
 
         try:
             pass
@@ -543,6 +620,33 @@ class SyntaxTest(IronPythonTestCase):
                 break''')
 
         self.assertRaises(SyntaxError, f)
+
+    def test_missing_parentheses(self):
+        tests = [
+            ("print 2", "print"),
+            ("print 'hello'", "print"),
+            ("print x, y", "print"),
+            ("x = 1; print x", "print"),
+            ("if 1:\n    print f(x)\n", "print"),
+            ("exec 'x = 1'", "exec"),
+            ("exec code in ns", "exec"),
+        ]
+        for code, name in tests:
+            with self.assertRaises(SyntaxError) as cm:
+                compile(code, "", "exec")
+            self.assertEqual(cm.exception.msg, "Missing parentheses in call to '{0}'. Did you mean {0}(...)?".format(name))
+
+        # still valid code
+        for code in ["print", "print\n", "print; x = 1", "print = 3", "print += 1", "print.x = 1", "print[0]", "print -1", "exec"]:
+            compile(code, "", "exec")
+
+    def test_trailing_whitespace(self):
+        # a blank last line is ignored in exec mode
+        for code in ["if 1:\n    x = 1", "if 1:\n    x = 1\n", "if 1:\n    x = 1\n  ", "if 1:\n  if 1:\n        x = 1\n     ", "if 1:\n    x = 1\n\t"]:
+            compile(code, "", "exec")
+
+        with self.assertRaises(IndentationError):
+            compile("if 1:\n    x = 1\n  y = 2\n", "", "exec")
 
     def test_no_throw(self):
         #Just make sure these don't throw

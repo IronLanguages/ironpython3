@@ -85,10 +85,8 @@ class ClrLoadTest(IronPythonTestCase):
         import System
         def get_gac():
                 process = System.Diagnostics.Process()
-                if is_osx:
-                    process.StartInfo.FileName = "/Library/Frameworks/Mono.framework/Versions/Current/Commands/gacutil"
-                elif is_posix:
-                    process.StartInfo.FileName = "/usr/bin/gacutil"
+                if is_posix:
+                    process.StartInfo.FileName = self.find_mono_tool("gacutil")
                 else:
                     process.StartInfo.FileName = System.IO.Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "gacutil.exe")
                 process.StartInfo.Arguments = "/nologo /l"
@@ -378,12 +376,12 @@ result = Test()
         self.assertEqual(repr(x), "<Assembly c3, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null>")
         self.assertEqual(repr(x.Foo), "<class 'Foo'>")
         self.assertEqual(repr(x.BarNamespace), "<module 'BarNamespace' (CLS module from c3, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null)>")
-        self.assertEqual(repr(x.BarNamespace.NestedNamespace), "<module 'NestedNamespace' (CLS module from c3, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null)>")
+        self.assertEqual(repr(x.BarNamespace.NestedNamespace), "<module 'BarNamespace.NestedNamespace' (CLS module from c3, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null)>")
         self.assertEqual(repr(x.BarNamespace.Bar.NestedBar), "<class 'NestedBar'>")
         self.assertEqual(x.__dict__["BarNamespace"], x.BarNamespace)
         self.assertEqual(x.BarNamespace.__dict__["Bar"], x.BarNamespace.Bar)
         self.assertEqual(x.BarNamespace.__dict__["NestedNamespace"], x.BarNamespace.NestedNamespace)
-        self.assertEqual(x.BarNamespace.NestedNamespace.__name__, "NestedNamespace")
+        self.assertEqual(x.BarNamespace.NestedNamespace.__name__, "BarNamespace.NestedNamespace")
         self.assertEqual(x.BarNamespace.NestedNamespace.__file__, "c3, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null")
         self.assertRaises(AttributeError, lambda: x.BarNamespace.NestedNamespace.not_exist)
         self.assertRaises(AttributeError, lambda: x.Foo2)  # assembly c3 has no type Foo2

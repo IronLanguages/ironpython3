@@ -120,7 +120,9 @@ namespace IronPython.Runtime.Operations {
         /// Runs the pickle protocol
         /// </summary>
         public static object? __reduce__(CodeContext/*!*/ context, object self) {
-            return __reduce_ex__(context, self, 0);
+            // Do not go through __reduce_ex__: it calls an overridden __reduce__,
+            // so a subclass calling super().__reduce__() would recurse forever
+            return ReduceProtocol0(context, self);
         }
 
         /// <summary>
@@ -140,7 +142,7 @@ namespace IronPython.Runtime.Operations {
                     // A derived class overrode __reduce__ but not __reduce_ex__, so call
                     // specialized __reduce__ instead of generic __reduce_ex__.
                     // (see the "The __reduce_ex__ API" section of PEP 307)
-                    return PythonOps.CallWithContext(context, myReduce, self)!;
+                    return PythonCalls.Call(context, myReduce, self)!;
                 }
             }
 
@@ -184,7 +186,7 @@ namespace IronPython.Runtime.Operations {
         public static int __sizeof__(object self) {
             int res = AdjustPointerSize(8); // vtable, sync blk
             if (self is IPythonObject) {
-                res += AdjustPointerSize(12); // class, dict, slots 
+                res += AdjustPointerSize(12); // class, dict, slots
             }
 
             Type t = DynamicHelpers.GetPythonType(self).FinalSystemType;
@@ -210,7 +212,7 @@ namespace IronPython.Runtime.Operations {
         }
 
         /// <summary>
-        /// Returns a friendly string representation of the object. 
+        /// Returns a friendly string representation of the object.
         /// </summary>
         public static string __str__(CodeContext/*!*/ context, object o) {
             try {
@@ -293,10 +295,10 @@ namespace IronPython.Runtime.Operations {
         /// <summary>
         /// Return a dict that maps slot names to slot values, but only include slots that have been assigned to.
         /// Looks up slots in base types as well as the current type.
-        /// 
+        ///
         /// Sort-of Python equivalent (doesn't look up base slots, while the real code does):
         ///   return dict([(slot, getattr(self, slot)) for slot in type(self).__slots__ if hasattr(self, slot)])
-        /// 
+        ///
         /// Return null if the object has no __slots__, or empty dict if it has __slots__ but none are initialized.
         /// </summary>
         private static PythonDictionary? GetInitializedSlotValues(object obj) {
@@ -325,7 +327,7 @@ namespace IronPython.Runtime.Operations {
         internal static object? ReduceProtocol0(CodeContext/*!*/ context, object self) {
             var copyreg = context.LanguageContext.GetCopyRegModule();
             var _reduce_ex = PythonOps.GetBoundAttr(context, copyreg, "_reduce_ex");
-            return PythonOps.CallWithContext(context, _reduce_ex, self, 0);
+            return PythonCalls.Call(context, _reduce_ex, self, 0);
         }
 
         /// <summary>
@@ -340,21 +342,46 @@ namespace IronPython.Runtime.Operations {
             PythonType myType = DynamicHelpers.GetPythonType(self);
 
             object? state;
-            object?[] funcArgs;
+            PythonTuple funcArgsTuple;
 
             var copyreg = context.LanguageContext.GetCopyRegModule();
-            var func = PythonOps.GetBoundAttr(context, copyreg, "__newobj__");
+            object func = PythonOps.GetBoundAttr(context, copyreg, "__newobj__");
 
-            if (PythonOps.TryGetBoundAttr(context, myType, "__getnewargs__", out object? getNewArgsCallable)) {
-                // TypeError will bubble up if __getnewargs__ isn't callable
-                if (!(PythonOps.CallWithContext(context, getNewArgsCallable, self) is PythonTuple newArgs)) {
-                    throw PythonOps.TypeError("__getnewargs__ should return a tuple");
+            if (PythonTypeOps.TryInvokeUnaryOperator(context, self, "__getnewargs_ex__", out object? res)) {
+                if (res is not PythonTuple newArgs) {
+                    throw PythonOps.TypeError("__getnewargs_ex__ should return a tuple, not '{0}'", PythonOps.GetPythonTypeName(res));
                 }
-                funcArgs = new object[1 + newArgs.Count];
+                if (newArgs.Count != 2) {
+                    throw PythonOps.ValueError("__getnewargs_ex__ should return a tuple of length 2, not {0}", newArgs.Count);
+                }
+                if (newArgs[0] is not PythonTuple newArgsTuple) {
+                    throw PythonOps.TypeError("first item of the tuple returned by __getnewargs_ex__ must be a tuple, not '{0}'", PythonOps.GetPythonTypeName(newArgs[0]));
+                }
+                if (newArgs[1] is not PythonDictionary newArgsDict) {
+                    throw PythonOps.TypeError("second item of the tuple returned by __getnewargs_ex__ must be a dict, not '{0}'", PythonOps.GetPythonTypeName(newArgs[1]));
+                }
+
+                if (newArgsDict.Count > 0) {
+                    func = PythonOps.GetBoundAttr(context, copyreg, "__newobj_ex__");
+                    funcArgsTuple = PythonTuple.MakeTuple(myType, newArgsTuple, newArgsDict);
+                }
+                else {
+                    var funcArgs = new object?[1 + newArgsTuple.Count];
+                    funcArgs[0] = myType;
+                    for (int i = 0; i < newArgsTuple.Count; i++) funcArgs[i + 1] = newArgsTuple[i];
+                    funcArgsTuple = PythonTuple.MakeTuple(funcArgs);
+                }
+            } else if (PythonTypeOps.TryInvokeUnaryOperator(context, self, "__getnewargs__", out res)) {
+                // TypeError will bubble up if __getnewargs__ isn't callable
+                if (res is not PythonTuple newArgs) {
+                    throw PythonOps.TypeError("__getnewargs__ should return a tuple, not '{0}'", PythonOps.GetPythonTypeName(res));
+                }
+                var funcArgs = new object?[1 + newArgs.Count];
                 funcArgs[0] = myType;
                 for (int i = 0; i < newArgs.Count; i++) funcArgs[i + 1] = newArgs[i];
+                funcArgsTuple = PythonTuple.MakeTuple(funcArgs);
             } else {
-                funcArgs = new object[] { myType };
+                funcArgsTuple = PythonTuple.MakeTuple(myType);
             }
 
             if (!PythonTypeOps.TryInvokeUnaryOperator(context,
@@ -381,7 +408,7 @@ namespace IronPython.Runtime.Operations {
 
             object? listIterator = null;
             if (self is PythonList) {
-                listIterator = PythonOps.GetEnumerator(self);
+                listIterator = PythonOps.GetEnumerator(context, self);
             }
 
             object? dictIterator = null;
@@ -391,7 +418,7 @@ namespace IronPython.Runtime.Operations {
 
             if (state is PythonDictionary d && d.Count == 0) state = null;
 
-            return PythonTuple.MakeTuple(func, PythonTuple.MakeTuple(funcArgs), state, listIterator, dictIterator);
+            return PythonTuple.MakeTuple(func, funcArgsTuple, state, listIterator, dictIterator);
         }
 
         #endregion

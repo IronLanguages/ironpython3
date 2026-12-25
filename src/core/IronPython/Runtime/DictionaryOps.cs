@@ -98,14 +98,14 @@ namespace IronPython.Runtime {
         }
 
         public static PythonTuple popitem(PythonDictionary self) {
-            using IEnumerator<KeyValuePair<object, object>> ie = self.GetEnumerator();
-            if (ie.MoveNext()) {
-                object key = ie.Current.Key;
-                object val = ie.Current.Value;
-                self.RemoveDirect(key);
-                return PythonTuple.MakeTuple(key, val);
+            var items = self._storage.GetItems();
+            if (items.Count == 0) {
+                throw PythonOps.KeyError("dictionary is empty");
             }
-            throw PythonOps.KeyError("dictionary is empty");
+
+            var pair = items[items.Count - 1];
+            self.RemoveDirect(pair.Key);
+            return PythonTuple.MakeTuple(pair.Key, pair.Value);
         }
 
         public static object? setdefault(PythonDictionary self, object key) {

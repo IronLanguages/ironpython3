@@ -1098,4 +1098,228 @@ class DictTest(IronPythonTestCase):
             class C(metaclass=Meta, **x): pass
             self.assertEqual(C.kwargs, expected)
 
+    def test_insertion_order(self):
+        """https://github.com/IronLanguages/ironpython3/issues/1556"""
+        keys = ['z', None, 3, 'a', (1, 2), 2.5, 'm']
+        d = {}
+        for key in keys: d[key] = key
+        self.assertEqual(list(d), keys)
+        self.assertEqual(list(d.values()), keys)
+        self.assertEqual(list(d.items()), [(key, key) for key in keys])
+        self.assertEqual(list(d.copy()), keys)
+        self.assertEqual(list(dict(d)), keys)
+        self.assertEqual(list(dict.fromkeys(keys)), keys)
+        self.assertEqual(list({key: 1 for key in keys}), keys)
+        self.assertEqual(list({'z': 1, None: 2, 3: 3, 'a': 4}), ['z', None, 3, 'a'])
+        self.assertEqual(repr({'b': 1, 'a': 2}), "{'b': 1, 'a': 2}")
+
+        d['z'] = 0
+        self.assertEqual(list(d), keys)
+        for key in ('z', None, (1, 2), 'm'):
+            del d[key]
+            d[key] = 1
+        self.assertEqual(list(d), [3, 'a', 2.5, 'z', None, (1, 2), 'm'])
+
+        d.update({'new': 1, 'a': 5})
+        self.assertEqual(list(d), [3, 'a', 2.5, 'z', None, (1, 2), 'm', 'new'])
+        d.clear()
+        d['b'] = d['a'] = 1
+        self.assertEqual(list(d), ['b', 'a'])
+
+        d = dict.fromkeys(range(1000))
+        for i in range(0, 1000, 2): del d[i]
+        d.update(dict.fromkeys(range(2000, 1000, -1)))
+        self.assertEqual(list(d), list(range(1, 1000, 2)) + list(range(2000, 1000, -1)))
+
+    def test_popitem_order(self):
+        d = {'b': 1, None: 2, 'a': 3}
+        d['b'] = 4
+        self.assertEqual([d.popitem() for _ in range(3)], [('a', 3), (None, 2), ('b', 4)])
+        self.assertRaises(KeyError, d.popitem)
+
+    def test_overwrite_keeps_key(self):
+        d = {1: 'x'}
+        d[1.0] = d[True] = 'y'
+        self.assertEqual(repr(d), "{1: 'y'}")
+
+    def test_eq_mutates_dict(self):
+        class Key(object):
+            def __init__(self, name): self.name = name
+            def __hash__(self): return 1
+            def __eq__(self, other):
+                pending, actions[:] = list(actions), []
+                for action in pending: action()
+                return self.name == other.name
+        actions = []
+
+        def check(d, *names):
+            self.assertEqual([k.name for k in d], list(names))
+            self.assertEqual(len(d), len(names))
+            for name in names: self.assertIn(Key(name), d)
+
+        for count in (1, 50):
+            added = ['n%d' % i for i in range(count)]
+            def add():
+                for name in added: d[Key(name)] = 1
+
+            d = {Key('a'): 1}
+            actions.append(add)
+            d[Key('b')] = 1
+            check(d, 'a', *(added + ['b']))
+
+            d = {Key('a'): 1}
+            d[Key('b')] = 1
+            actions.append(add)
+            del d[Key('b')]
+            check(d, 'a', *added)
+
+        d = {Key('a'): 1}
+        actions.append(lambda: d.__setitem__(Key('b'), 1))
+        d[Key('b')] = 2
+        check(d, 'a', 'b')
+
+        class Counting(Key):
+            __hash__ = Key.__hash__
+            def __eq__(self, other):
+                d['count'] = d.get('count', 0) + 1
+                d['temp'] = 1
+                del d['temp']
+                return self is other
+        d = {}
+        for i in range(5): d[Counting(i)] = i
+        self.assertEqual(len(d), 6)
+        self.assertEqual([v for k, v in d.items() if k != 'count'], list(range(5)))
+
+    def test_eq_adds_and_removes_item(self):
+        class Key(object):
+            comparisons = 0
+            def __hash__(self): return 1
+            def __eq__(self, other):
+                Key.comparisons += 1
+                if Key.comparisons > 100000: raise AssertionError("too many comparisons")
+                for i in range(temporary):
+                    d['temp%d' % i] = i
+                    del d['temp%d' % i]
+                return self is other
+        for temporary in (1, 2, 20):
+            d = {}
+            keys = [Key() for _ in range(20)]
+            for key in keys: d[key] = 1
+            self.assertEqual(len(d), 20)
+            self.assertTrue(all(x is y for x, y in zip(d, keys)))
+            for key in reversed(keys): del d[key]
+            self.assertEqual(d, {})
+
+    def test_eq_always_moves_item(self):
+        class Key(object):
+            comparisons = 0
+            def __hash__(self): return 1
+            def __eq__(self, other):
+                Key.comparisons += 1
+                if Key.comparisons > 10000: raise AssertionError("too many comparisons")
+                value = d.pop(other)
+                d[other] = value
+                return False
+        first = Key()
+        d = {first: 1}
+        for _ in range(20):
+            Key.comparisons = 0
+            with self.assertRaises(RuntimeError):
+                d[Key()] = 2
+            with self.assertRaises(RuntimeError):
+                del d[Key()]
+        self.assertEqual(list(d.items()), [(first, 1)])
+
+    def test_eq_mutates_copied_dict(self):
+        class Key(object):
+            action = None
+            def __init__(self, name): self.name = name
+            def __hash__(self): return 1
+            def __eq__(self, other):
+                action, Key.action = Key.action, None
+                if action: action()
+                return self.name == other.name
+
+        def add_and_remove():
+            temporary = [Key('temp%d' % i) for i in range(50)]
+            for key in temporary: source[key] = 1
+            for key in temporary: del source[key]
+
+        def readd(index):
+            del source[keys[index]]
+            source[keys[index]] = 1
+
+        for action in (lambda: readd(0), lambda: readd(1), lambda: readd(2), add_and_remove):
+            keys = [Key('a'), Key('b'), Key('c')]
+            source = {key: 1 for key in keys}
+            target = {Key('z'): 1}
+            Key.action = staticmethod(action)
+            target.update(source)
+            self.assertEqual([key.name for key in target], ['z', 'a', 'b', 'c'])
+
+    @skipUnlessIronPython()
+    def test_add_remove_does_not_leak(self):
+        from System import GC
+        d = {'a': 1}
+        before = GC.GetTotalMemory(True)
+        for i in range(1000000):
+            d[i] = i
+            del d[i]
+        self.assertLess(min(GC.GetTotalMemory(True) for _ in range(5)) - before, 12000000)
+        self.assertEqual(list(d), ['a'])
+
+    def test_concurrent_reads_of_small_dict(self):
+        import threading
+        dicts = [{}]
+        done = threading.Event()
+        def read():
+            while not done.is_set(): dicts[0].get('x')
+        threads = [threading.Thread(target=read) for _ in range(3)]
+        for t in threads:
+            t.daemon = True
+            t.start()
+        for i in range(300000):
+            d = dict.fromkeys(['a'])
+            dicts[0] = d
+            d['b'] = 1
+            d['c'] = 1
+        done.set()
+        for t in threads: t.join(10)
+        self.assertFalse(any(t.is_alive() for t in threads))
+
+    def test_concurrent_reads(self):
+        import threading
+        d = {i: i for i in range(5)}
+        errors = []
+        done = threading.Event()
+        def read():
+            while not done.is_set():
+                for i in range(5):
+                    try:
+                        if d[i] != i: errors.append(i)
+                    except KeyError:
+                        pass
+                    except Exception as e:
+                        errors.append(e)
+        threads = [threading.Thread(target=read) for _ in range(3)]
+        for t in threads: t.start()
+        try:
+            for i in range(100000):
+                d.clear()
+                for i in range(4, -1, -1): d[i] = i
+                d[None] = None
+                del d[None]
+        finally:
+            done.set()
+            for t in threads: t.join()
+        self.assertEqual(errors, [])
+
+    @skipUnlessIronPython()
+    def test_none_key_clr_serialization(self):
+        import clr
+        if clr.IsNetCoreApp: self.skipTest("requires BinaryFormatter")
+        d = {'b': 1, None: 2, 'a': 3}
+        res = clr.Deserialize(*clr.Serialize(d))
+        self.assertEqual(list(res.items()), list(d.items()))
+
 run_test(__name__)

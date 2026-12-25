@@ -6,8 +6,6 @@
 ## Run selected tests from test_call from StdLib
 ##
 
-import sys
-
 from iptest import is_ironpython, generate_suite, run_test
 
 import test.test_call
@@ -19,10 +17,6 @@ def load_tests(loader, standard_tests, pattern):
         failing_tests = []
 
         skip_tests = []
-        if sys.version_info >= (3, 6):
-            skip_tests += [
-                test.test_call.FunctionCalls('test_kwargs_order'), # intermittent failures due to https://github.com/IronLanguages/ironpython3/issues/1460
-            ]
 
         return generate_suite(tests, failing_tests, skip_tests)
 

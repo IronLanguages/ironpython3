@@ -412,32 +412,28 @@ namespace IronPython.Runtime.Binding {
                     ParameterExpression tmpGetter = Ast.Variable(typeof(object), "tmpGet");
                     _bindingInfo.Body.AddVariable(tmpGetter);
 
-                    Expression getValue = Ast.Condition(
-                        Ast.NotEqual(
-                            tmpGetter,
-                            Ast.Constant(null)
-                        ),
-                        Ast.Dynamic(
-                            PythonContext.GetPythonContext(_bindingInfo.Action).InvokeOne,
-                            typeof(object),
-                            Ast.Constant(PythonContext.GetPythonContext(_bindingInfo.Action).SharedContext),
-                            tmpGetter,
-                            _bindingInfo.Self
-                        ),
-                        _binder.Throw(Ast.Call(typeof(PythonOps).GetMethod(nameof(PythonOps.UnreadableProperty))), typeof(object))
+                    Expression getValue = Ast.Dynamic(
+                        PythonContext.GetPythonContext(_bindingInfo.Action).InvokeOne,
+                        typeof(object),
+                        Ast.Constant(PythonContext.GetPythonContext(_bindingInfo.Action).SharedContext),
+                        tmpGetter,
+                        _bindingInfo.Self
                     );
+                    // with light exceptions this returns the exception instead of throwing it
+                    Expression noGetter = _binder.Throw(Ast.Call(typeof(PythonOps).GetMethod(nameof(PythonOps.UnreadableProperty))), typeof(object));
 
                     if (_getAttrSlot != null) {
                         // if the property has no getter, or if the getter raises AttributeError, then __getattr__ is called
-                        getValue = AstUtils.Try(getValue).Catch(
-                            typeof(MissingMemberException),
-                            Ast.Condition(
-                                MakeGetAttrTestAndGet(_bindingInfo, GetWeakSlot(_getAttrSlot)),
-                                MakeGetAttrCall(_bindingInfo, _codeContext),
-                                Ast.Rethrow(typeof(object))
-                            )
+                        Expression WithGetAttr(Expression otherwise) => Ast.Condition(
+                            MakeGetAttrTestAndGet(_bindingInfo, GetWeakSlot(_getAttrSlot)),
+                            MakeGetAttrCall(_bindingInfo, _codeContext),
+                            otherwise
                         );
+                        getValue = AstUtils.Try(getValue).Catch(typeof(MissingMemberException), WithGetAttr(Ast.Rethrow(typeof(object))));
+                        noGetter = WithGetAttr(noGetter);
                     }
+
+                    getValue = Ast.Condition(Ast.NotEqual(tmpGetter, Ast.Constant(null)), getValue, noGetter);
 
                     _bindingInfo.Body.FinishCondition(
                         Ast.Block(

@@ -3422,6 +3422,30 @@ class ClassTest(IronPythonTestCase):
             self.assertEqual(getattr(n, 'x', None), 'fallback x')
             self.assertTrue(hasattr(n, 'x'))
 
+    def test_getattr_of_property_without_getter_with_light_exceptions(self):
+        # a function which raised many times is recompiled to use light exceptions
+        class C:
+            x = property(None, lambda self, v: None)
+            def __getattr__(self, name): return 'fallback ' + name
+
+        def access(o, boom):
+            if boom: raise KeyError
+            return o.x
+
+        c = C()
+        for _ in range(500):
+            try:
+                access(c, True)
+            except KeyError:
+                pass
+        for _ in range(3000):
+            # reading inside a try is needed to get the light exceptions
+            try:
+                value = access(c, False)
+            except AttributeError as e:
+                value = e
+            self.assertEqual(value, 'fallback x')
+
     def test_private_names_in_fstrings(self):
         # https://github.com/IronLanguages/ironpython3/issues/1421
         class C:

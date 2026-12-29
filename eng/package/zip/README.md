@@ -44,7 +44,7 @@ eng.Execute(@"if True:
     def greetings(name):
         return 'Hello ' + name.title() + '!'
 ", scope);
-dynamic greetings = scope.GetVariable("greetings");
+var greetings = scope.GetVariable("greetings");
 System.Console.WriteLine(greetings("world"));
 ```
 

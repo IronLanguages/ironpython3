@@ -32,9 +32,13 @@
     <LateStageItem Include="$(TargetDir)\%2A%2A\ipy.deps.json" />
   </ItemGroup>
 
-  <ItemGroup>
-    <LateStageItem Include="$(TargetDir)\%2A%2A\System.%2A.dll" />
-  </ItemGroup>
+  <!-- the output folder is shared with the test projects, so stage the package dependencies of this project rather than globbing the folder;
+       copy-local files of referenced projects are left out, like the DLR's PrivateAssets System.Configuration.ConfigurationManager -->
+  <Target Name="_StagePackageDependencies" BeforeTargets="_LateStage">
+    <ItemGroup>
+      <LateStageItem Include="@(ReferenceCopyLocalPaths)" Condition=" '%(Extension)' == '.dll' AND '%(ReferenceCopyLocalPaths.MSBuildSourceProjectFile)' == '' " />
+    </ItemGroup>
+  </Target>
 
   <Import Project="$(AfterTargetFiles)" />
   <Target Name="AfterBuildEnds" AfterTargets="AfterBuild" DependsOnTargets="$(AfterTargets)" />

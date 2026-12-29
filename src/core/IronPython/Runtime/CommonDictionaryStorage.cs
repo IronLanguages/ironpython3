@@ -10,12 +10,10 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Serialization;
 using System.Threading;
 
-using Microsoft.Scripting.Generation;
-using Microsoft.Scripting.Runtime;
-using Microsoft.Scripting.Utils;
-
 using IronPython.Runtime.Operations;
 using IronPython.Runtime.Types;
+
+using Microsoft.Scripting.Runtime;
 
 namespace IronPython.Runtime {
     /// <summary>
@@ -37,11 +35,13 @@ namespace IronPython.Runtime {
     /// array to ensure that readers are not seeing multiple bucket arrays.
     /// </summary>
     [Serializable]
-    internal class CommonDictionaryStorage : DictionaryStorage, ISerializable, IDeserializationCallback {
-        protected Bucket[] _buckets;
+    internal sealed class CommonDictionaryStorage : DictionaryStorage, ISerializable, IDeserializationCallback {
+        private Table _table;
         private int _count;
         private int _version;
-        private NullValue _nullValue;  // value stored in null bucket
+
+        private const int FREE = 0;
+        private const int DUMMY = -1;
 
         private Func<object, int> _hashFunc;
         private Func<object, object, bool> _eqFunc;
@@ -50,6 +50,8 @@ namespace IronPython.Runtime {
         private const int InitialBucketSize = 7;
         private const int ResizeMultiplier = 3;
         private const double Load = .7;
+        private const int MaxRestarts = 6;
+        private const int NullHash = -1;
 
         // pre-created delegate instances shared by all homogeneous dictionaries for primitive types.
         private static readonly Func<object, int> _primitiveHash = PrimitiveHash, _doubleHash = DoubleHash, _intHash = IntHash, _tupleHash = TupleHash, _genericHash = GenericHash;
@@ -57,9 +59,6 @@ namespace IronPython.Runtime {
 
         // marker type used to indicate we've gone megamorphic
         private static readonly Type HeterogeneousType = typeof(CommonDictionaryStorage);   // a type we can never see here.
-
-        // Marker object used to indicate we have a removed value
-        private static readonly object _removed = new object();
 
         /// <summary>
         /// Creates a new dictionary storage with no buckets
@@ -70,7 +69,7 @@ namespace IronPython.Runtime {
         /// Creates a new dictionary storage with buckets
         /// </summary>
         public CommonDictionaryStorage(int count) {
-            _buckets = new Bucket[(int)(count / Load + 2)];
+            _table = new Table((int)(count / Load + 2));
         }
 
         /// <summary>
@@ -100,47 +99,36 @@ namespace IronPython.Runtime {
             }
 
             for (int i = 0; i < items.Length / 2; i++) {
-                object key = items[i * 2];
-                if (key != null) {
-                    AddOne(key, items[i * 2 + 1]);
-                } else {
-                    AddNull(items[i * 2 + 1]);
-                }
+                AddOne(items[i * 2], items[i * 2 + 1]);
             }
         }
 
-        public int Version {
-            get {
-                return _version;
-            }
-        }
+        public int Version => _version;
 
         /// <summary>
-        /// Creates a new dictionary storage with the given set of buckets
+        /// Creates a new dictionary storage with the given table
         /// and size.  Used when cloning the dictionary storage.
         /// </summary>
-        private CommonDictionaryStorage(Bucket[] buckets, int count, Type keyType, Func<object, int> hashFunc, Func<object, object, bool> eqFunc, NullValue nullValue) {
-            _buckets = buckets;
+        private CommonDictionaryStorage(Table table, int count, Type keyType, Func<object, int> hashFunc, Func<object, object, bool> eqFunc) {
+            _table = table;
             _count = count;
             _keyType = keyType;
             _hashFunc = hashFunc;
             _eqFunc = eqFunc;
-            _nullValue = nullValue;
         }
 
 #if FEATURE_SERIALIZATION
+        private SerializationInfo _serializationInfo;
+
         private CommonDictionaryStorage(SerializationInfo info, StreamingContext context) {
-            // remember the serialization info, we'll deserialize when we get the callback.  This
-            // enables special types like DBNull.Value to successfully be deserialized inside of us.  We
-            // store the serialization info in a special bucket so we don't have an extra field just for
-            // serialization
-            _nullValue = new DeserializationNullValue(info);
+            // Remember the serialization info, we'll deserialize when we get the callback.  This
+            // enables special types like DBNull.Value to successfully be deserialized inside of us.
+            _serializationInfo = info;
         }
 #endif
 
-        public override void Add(ref DictionaryStorage storage, object key, object value) {
-            Add(key, value);
-        }
+        public override void Add(ref DictionaryStorage storage, object key, object value)
+            => Add(key, value);
 
         /// <summary>
         /// Adds a new item to the dictionary, replacing an existing one if it already exists.
@@ -151,46 +139,29 @@ namespace IronPython.Runtime {
             }
         }
 
-        private void AddNull(object value) {
-            if (_nullValue != null) {
-                _nullValue.Value = value;
-            } else {
-                _nullValue = new NullValue(value);
-            }
-        }
-
-        public override void AddNoLock(ref DictionaryStorage storage, object key, object value) {
-            AddNoLock(key, value);
-        }
+        public override void AddNoLock(ref DictionaryStorage storage, object key, object value)
+            => AddNoLock(key, value);
 
         public void AddNoLock(object key, object value) {
-            if (key != null) {
-                if (_buckets == null) {
-                    Initialize();
-                }
-
-                if (key.GetType() != _keyType && _keyType != HeterogeneousType) {
-                    UpdateHelperFunctions(key.GetType(), key);
-                }
-
-                AddOne(key, value);
-            } else {
-                AddNull(value);
+            if (_table == null) {
+                _table = new Table(InitialBucketSize);
             }
+
+            if (key != null && key.GetType() != _keyType && _keyType != HeterogeneousType) {
+                UpdateHelperFunctions(key.GetType(), key);
+            }
+
+            AddOne(key, value);
         }
 
         private void AddOne(object key, object value) {
-            if (Add(_buckets, key, value)) {
-                _count++;
-
-                if (_count >= (_buckets.Length * Load)) {
-                    // grow the hash table
-                    EnsureSize((int)(_buckets.Length / Load) * ResizeMultiplier);
-                }
-            }
+            Debug.Assert(key is null || _keyType == HeterogeneousType || key.GetType() == _keyType);
+            AddWorker(key, value, key is null ? NullHash : _hashFunc(key) & int.MaxValue);
         }
 
         private void UpdateHelperFunctions(Type t, object key) {
+            Debug.Assert(_table != null);
+
             if (_keyType == null) {
                 // first time through, get the sites for this specific type...
                 if (t == typeof(int)) {
@@ -224,9 +195,9 @@ namespace IronPython.Runtime {
 
                 SetHeterogeneousSites();
 
-                // we need to clone the buckets so any lock-free readers will only see
+                // we need to clone the table so any lock-free readers will only see
                 // the old buckets which are homogeneous
-                _buckets = (Bucket[])_buckets.Clone();
+                _table = _table.Clone();
             }
             // else we have already created a new site this dictionary
         }
@@ -246,122 +217,141 @@ namespace IronPython.Runtime {
         }
 
         private void EnsureSize(int newSize) {
-            if (_buckets.Length >= newSize) {
-                return;
+            if (_table.Indices.Length < newSize) {
+                Rebuild(newSize);
+            }
+        }
+
+        /// <summary>
+        /// Replaces the table by one of the given size, without the removed buckets.
+        /// </summary>
+        private void Rebuild(int newSize) {
+            Table oldTable = _table;
+            var newTable = new Table(newSize);
+
+            for (int i = 0; i < oldTable.Used; i++) {
+                if (oldTable.Buckets[i].IsRemoved) {
+                    continue;
+                }
+
+                newTable.Buckets[newTable.Used++] = oldTable.Buckets[i];
+                newTable.Indices[FindFree(newTable, oldTable.Buckets[i].HashCode)] = newTable.Used;
             }
 
-            Bucket[] oldBuckets = _buckets;
-            Bucket[] newBuckets = new Bucket[newSize];
+            _table = newTable;
+        }
 
-            for (int i = 0; i < oldBuckets.Length; i++) {
-                Bucket curBucket = oldBuckets[i];
-                if (curBucket.Key != null && curBucket.Key != _removed) {
-                    AddWorker(newBuckets, curBucket.Key, curBucket.Value, curBucket.HashCode);
+        private static int FindFree(Table table, int hashCode) {
+            int position = (hashCode & int.MaxValue) % table.Indices.Length;
+            while (table.Indices[position] != FREE) {
+                if (++position == table.Indices.Length) {
+                    position = 0;
                 }
             }
-
-            _buckets = newBuckets;
+            return position;
         }
 
         public override void EnsureCapacityNoLock(int size) {
-            if (_buckets == null) {
-                _buckets = new Bucket[(int)(size / Load) + 1];
+            if (_table == null) {
+                _table = new Table((int)(size / Load) + 2);
             } else {
-                EnsureSize((int)(size / Load));
+                EnsureSize((int)(size / Load) + 2);
             }
         }
 
         /// <summary>
-        /// Initializes the buckets to their initial capacity, the caller
-        /// must check if the buckets are empty first.
+        /// Looks for the key and returns the index of the bucket, or -1 if it wasn't found. The
+        /// position is where its index is, or can be added, in the indices.
+        ///
+        /// As indices and buckets are not reused when they are removed, anything added to the table
+        /// by the comparison of the keys is still ahead of the search.
         /// </summary>
-        private void Initialize() {
-            _buckets = new Bucket[InitialBucketSize];
-        }
-
-        /// <summary>
-        /// Add helper that works over a single set of buckets.  Used for
-        /// both the normal add case as well as the resize case.
-        /// </summary>
-        private bool Add(Bucket[] buckets, object key, object value) {
-            int hc = Hash(key);
-
-            return AddWorker(buckets, key, value, hc);
-        }
-
-        /// <summary>
-        /// Add helper which adds the given key/value (where the key is not null) with
-        /// a pre-computed hash code.
-        /// </summary>
-        protected bool AddWorker(Bucket[] buckets, object/*!*/ key, object value, int hc) {
-            Debug.Assert(key != null);
-
-            Debug.Assert(_count < buckets.Length);
-            int startIndex = hc % buckets.Length;
-
-            // scan forward for matching key first
-            int index = startIndex;
-            int firstUsableIndex = -1;
+        private static int LookupIndex(Table table, object key, int hashCode, Func<object, object, bool> eqFunc, out int position) {
+            int[] indices = table.Indices;
+            Bucket[] buckets = table.Buckets;
+            int index = (hashCode & int.MaxValue) % indices.Length;
             for (; ; ) {
-                Bucket cur = buckets[index];
-                if (cur.Key == null) {
+                int idx = indices[index];
+                if (idx == FREE) {
                     // no entry was ever here, nothing more to probe
-                    if (firstUsableIndex == -1) {
-                        firstUsableIndex = index;
+                    position = index;
+                    return -1;
+                }
+                if (idx != DUMMY) {
+                    ref Bucket cur = ref buckets[idx - 1];
+                    object curKey = cur.Key;
+                    if (object.ReferenceEquals(key, curKey) || (hashCode == cur.HashCode && curKey != Bucket.RemovedKey && eqFunc(key, curKey) && !cur.IsRemoved)) {
+                        // this bucket is a key match
+                        position = index;
+                        return idx - 1;
                     }
-                    break;
-                } else if (cur.Key == _removed) {
-                    // we recycled this bucket, so need to continue walking to see if a following bucket matches
-                    if (firstUsableIndex == -1) {
-                        // retain the index of the first recycled bucket, in case we need it later
-                        firstUsableIndex = index;
-                    }
-                } else if (Object.ReferenceEquals(key, cur.Key) || (cur.HashCode == hc && _eqFunc(key, cur.Key))) {
-                    // this bucket is a key match
-                    _version++;
-                    buckets[index].Value = value;
-                    return false;
                 }
 
                 // keep walking
-                index = ProbeNext(buckets, index);
-
-                // if we ended up doing a full scan, then this means the key is not already in use and there are
-                // only recycled buckets available -- nothing more to probe
-                if (index == startIndex) {
-                    break;
+                if (++index == indices.Length) {
+                    index = 0;
                 }
             }
-
-            // the key wasn't found, but we did find a fresh or recycled (unused) bucket
-            _version++;
-            buckets[firstUsableIndex].HashCode = hc;
-            buckets[firstUsableIndex].Value = value;
-            buckets[firstUsableIndex].Key = key;
-
-            return true;
         }
 
-        private static int ProbeNext(Bucket[] buckets, int index) {
-            // probe to next bucket
-            index++;
-            if (index == buckets.Length) {
-                index = 0;
+        /// <summary>
+        /// Looks for the key in the current table, starting over if the comparison of the keys has
+        /// caused it to be replaced. If this happens repeatedly then the table is made larger, to have
+        /// room for the changes made during a whole search. Gives up if that doesn't help.
+        /// </summary>
+        private int LookupIndexForUpdate(object key, int hashCode, Func<object, object, bool> eqFunc, out int position) {
+            for (int restarts = 0; ; restarts++) {
+                Table table = _table;
+                int index = LookupIndex(table, key, hashCode, eqFunc, out position);
+                if (table == _table) {
+                    return index;
+                }
+
+                if (restarts == MaxRestarts) {
+                    Rebuild(Math.Max(InitialBucketSize, (int)(_count / Load) * 2));
+                    throw PythonOps.RuntimeError("dictionary changed during key comparison");
+                }
+                if (restarts > 0) {
+                    EnsureSize(_table.Indices.Length * 2);
+                }
             }
-            return index;
+        }
+
+        /// <summary>
+        /// Add helper which adds the given key/value with a pre-computed hash code.
+        /// </summary>
+        private void AddWorker(object key, object value, int hashCode) {
+            int index = LookupIndexForUpdate(key, hashCode, _eqFunc, out int position);
+            if (index >= 0) {
+                _version++;
+                _table.Buckets[index].Value = value;
+                return;
+            }
+
+            if (_table.Used == _table.Buckets.Length) {
+                // grow the hash table, or just drop the removed buckets if there are enough of them
+                Rebuild(_table.Used == _count
+                    ? (int)(_table.Indices.Length / Load) * ResizeMultiplier
+                    : Math.Max(_table.Indices.Length, (int)(_count / Load) * 2));
+                position = FindFree(_table, hashCode);
+            }
+
+            Table table = _table;
+            _version++;
+            table.Buckets[table.Used++] = new Bucket(key, value, hashCode);
+            Volatile.Write(ref table.Indices[position], table.Used);
+            _count++;
         }
 
         /// <summary>
         /// Removes an entry from the dictionary and returns true if the
         /// entry was removed or false.
         /// </summary>
-        public override bool Remove(ref DictionaryStorage storage, object key) {
-            return Remove(key);
-        }
+        public override bool Remove(ref DictionaryStorage storage, object key)
+            => Remove(key);
 
-        public bool Remove(object key) {
-            return TryRemoveValue(key, out _);
-        }
+        public bool Remove(object key)
+            => TryRemoveValue(key, out _);
 
         /// <summary>
         /// Removes an entry from the dictionary and returns true if the
@@ -371,24 +361,15 @@ namespace IronPython.Runtime {
         /// </summary>
         internal bool RemoveAlwaysHash(object key) {
             lock (this) {
-                if (key == null) {
-                    return TryRemoveNull(out _);
-                }
-
                 return TryRemoveNoLock(key, out _);
             }
         }
 
-        public override bool TryRemoveValue(ref DictionaryStorage storage, object key, out object value) {
-            return TryRemoveValue(key, out value);
-        }
+        public override bool TryRemoveValue(ref DictionaryStorage storage, object key, out object value)
+            => TryRemoveValue(key, out value);
 
         public bool TryRemoveValue(object key, out object value) {
             lock (this) {
-                if (key == null) {
-                    return TryRemoveNull(out value);
-                }
-
                 if (_count == 0) {
                     value = null;
                     return false;
@@ -398,23 +379,15 @@ namespace IronPython.Runtime {
             }
         }
 
-        private bool TryRemoveNull(out object value) {
-            if (_nullValue != null) {
-                value = _nullValue.Value;
-                _nullValue = null;
-                return true;
-            } else {
-                value = null;
-                return false;
+        private void GetHash(object key, out int hc, out Func<object, object, bool> eqFunc) {
+            if (key is null) {
+                hc = NullHash;
+                eqFunc = _genericEquals;
+                return;
             }
-        }
-
-        private bool TryRemoveNoLock(object/*!*/ key, out object value) {
-            Debug.Assert(key != null);
 
             Func<object, int> hashFunc;
-            Func<object, object, bool> eqFunc;
-            if (key.GetType() == _keyType || _keyType == HeterogeneousType) {
+            if (_keyType == HeterogeneousType || key.GetType() == _keyType) {
                 hashFunc = _hashFunc;
                 eqFunc = _eqFunc;
             } else {
@@ -422,44 +395,31 @@ namespace IronPython.Runtime {
                 eqFunc = _genericEquals;
             }
 
-            int hc = hashFunc(key) & Int32.MaxValue;
-
-            return TryRemoveNoLock(key, eqFunc, hc, out value);
+            hc = hashFunc(key) & int.MaxValue;
         }
 
-        protected bool TryRemoveNoLock(object/*!*/ key, Func<object, object, bool> eqFunc, int hc, out object value) {
-            Debug.Assert(key != null);
+        private bool TryRemoveNoLock(object key, out object value) {
+            GetHash(key, out var hc, out var eqFunc);
 
-            if (_buckets == null) {
+            if (_table == null) {
                 value = null;
                 return false;
             }
 
-            int index = hc % _buckets.Length;
-            int startIndex = index;
-            do {
-                Bucket bucket = _buckets[index];
-                if (bucket.Key == null) {
-                    break;
-                } else if (
-                    Object.ReferenceEquals(key, bucket.Key) ||
-                    (bucket.Key != _removed &&
-                    bucket.HashCode == hc &&
-                    eqFunc(key, bucket.Key))) {
-                    value = bucket.Value;
-                    _version++;
-                    _buckets[index].Key = _removed;
-                    Thread.MemoryBarrier();
-                    _buckets[index].Value = null;
-                    _count--;
+            int index = LookupIndexForUpdate(key, hc, eqFunc, out int position);
+            if (index < 0) {
+                value = null;
+                return false;
+            }
 
-                    return true;
-                }
-
-                index = ProbeNext(_buckets, index);
-            } while (index != startIndex);
-            value = null;
-            return false;
+            ref Bucket bucket = ref _table.Buckets[index];
+            value = bucket.Value;
+            _version++;
+            _table.Indices[position] = DUMMY;
+            Volatile.Write(ref bucket.Key, Bucket.RemovedKey);
+            Volatile.Write(ref bucket.Value, null);
+            _count--;
+            return true;
         }
 
         /// <summary>
@@ -483,65 +443,19 @@ namespace IronPython.Runtime {
         /// if it's found or false if it's not present.
         /// </summary>
         public override bool TryGetValue(object key, out object value) {
-            if (key != null) {
-                return TryGetValue(_buckets, key, out value);
-            }
+            Table table = _table;
+            if (_count > 0 && table != null) {
+                GetHash(key, out var hc, out var eqFunc);
 
-            NullValue nv = _nullValue;
-            if (nv != null) {
-                value = nv.Value;
-                return true;
-            }
-
-            value = null;
-            return false;
-        }
-
-        /// <summary>
-        /// Static helper to try and get the value from the dictionary.
-        ///
-        /// Used so the value lookup can run against a buckets while a writer
-        /// replaces the buckets.
-        /// </summary>
-        private bool TryGetValue(Bucket[] buckets, object/*!*/ key, out object value) {
-            Debug.Assert(key != null);
-
-            if (_count > 0 && buckets != null) {
-                int hc;
-                Func<object, object, bool> eqFunc;
-                if (key.GetType() == _keyType || _keyType == HeterogeneousType) {
-                    hc = _hashFunc(key) & Int32.MaxValue;
-                    eqFunc = _eqFunc;
-                } else {
-                    hc = _genericHash(key) & Int32.MaxValue;
-                    eqFunc = _genericEquals;
+                int index = LookupIndex(table, key, hc, eqFunc, out _);
+                if (index >= 0) {
+                    ref Bucket bucket = ref table.Buckets[index];
+                    value = Volatile.Read(ref bucket.Value);
+                    if (!bucket.IsRemoved) {
+                        return true;
+                    }
                 }
-
-                return TryGetValue(buckets, key, hc, eqFunc, out value);
             }
-
-            value = null;
-            return false;
-        }
-
-        protected static bool TryGetValue(Bucket[] buckets, object key, int hc, Func<object, object, bool> eqFunc, out object value) {
-            int index = hc % buckets.Length;
-            int startIndex = index;
-            do {
-                Bucket bucket = buckets[index];
-                if (bucket.Key == null) {
-                    break;
-                } else if (
-                    Object.ReferenceEquals(key, bucket.Key) ||
-                    (bucket.Key != _removed &&
-                    bucket.HashCode == hc &&
-                    eqFunc(key, bucket.Key))) {
-                    value = bucket.Value;
-                    return true;
-                }
-
-                index = ProbeNext(buckets, index);
-            } while (startIndex != index);
 
             value = null;
             return false;
@@ -550,103 +464,66 @@ namespace IronPython.Runtime {
         /// <summary>
         /// Returns the number of key/value pairs currently in the dictionary.
         /// </summary>
-        public override int Count {
-            get {
-                int res = _count;
-                if (_nullValue != null) {
-                    res++;
-                }
-                return res;
-            }
-        }
+        public override int Count => _count;
 
         /// <summary>
         /// Clears the contents of the dictionary.
         /// </summary>
-        public override void Clear(ref DictionaryStorage storage) {
-            Clear();
-        }
+        public override void Clear(ref DictionaryStorage storage) => Clear();
 
         public void Clear() {
             lock (this) {
-                if (_buckets != null) {
+                if (_table != null) {
                     _version++;
-                    _buckets = new Bucket[8];
+                    _table = new Table(8);
                     _count = 0;
                 }
-                _nullValue = null;
             }
         }
 
         public override List<KeyValuePair<object, object>> GetItems() {
             lock (this) {
-                List<KeyValuePair<object, object>> res = new List<KeyValuePair<object, object>>(_count + (_nullValue != null ? 1 : 0));
+                List<KeyValuePair<object, object>> res = new List<KeyValuePair<object, object>>(_count);
                 if (_count > 0) {
-                    for (int i = 0; i < _buckets.Length; i++) {
-                        Bucket curBucket = _buckets[i];
-                        if (curBucket.Key != null && curBucket.Key != _removed) {
-                            res.Add(new KeyValuePair<object, object>(curBucket.Key, curBucket.Value));
+                    Table table = _table;
+                    for (int i = 0; i < table.Used; i++) {
+                        ref Bucket bucket = ref table.Buckets[i];
+                        if (!bucket.IsRemoved) {
+                            res.Add(new KeyValuePair<object, object>(bucket.Key, bucket.Value));
                         }
                     }
-                }
-
-                if (_nullValue != null) {
-                    res.Add(new KeyValuePair<object, object>(null, _nullValue.Value));
                 }
                 return res;
             }
         }
 
-        public override IEnumerator<KeyValuePair<object, object>> GetEnumerator() {
-            lock (this) {
-                if (_count > 0) {
-                    for (int i = 0; i < _buckets.Length; i++) {
-                        Bucket curBucket = _buckets[i];
-                        if (curBucket.Key != null && curBucket.Key != _removed) {
-                            yield return new KeyValuePair<object, object>(curBucket.Key, curBucket.Value);
-                        }
-                    }
-                }
-
-                if (_nullValue != null) {
-                    yield return new KeyValuePair<object, object>(null, _nullValue.Value);
-                }
-            }
-        }
-
         public override IEnumerable<object>/*!*/ GetKeys() {
-            Bucket[] buckets = _buckets;
             lock (this) {
-                object[] res = new object[Count];
+                if (_count == 0) return Array.Empty<object>();
+
+                object[] res = new object[_count];
                 int index = 0;
-                if (buckets != null) {
-                    for (int i = 0; i < buckets.Length; i++) {
-                        Bucket curBucket = buckets[i];
-                        if (curBucket.Key != null && curBucket.Key != _removed) {
-                            res[index++] = curBucket.Key;
-                        }
+                Table table = _table;
+                for (int i = 0; i < table.Used; i++) {
+                    ref Bucket bucket = ref table.Buckets[i];
+                    if (!bucket.IsRemoved) {
+                        res[index++] = bucket.Key;
                     }
                 }
-
-                if (_nullValue != null) {
-                    res[index++] = null;
-                }
-
                 return res;
             }
         }
 
         public override bool HasNonStringAttributes() {
             lock (this) {
-                var nullValue = _nullValue;
-                if (nullValue != null && !(nullValue.Value is string) && !(nullValue.Value is Extensible<string>)) {
+                if (TryGetValue(null, out _)) {
                     return true;
                 }
                 if (_keyType != typeof(string) && _keyType != null && _count > 0 && _keyType != typeof(Extensible<string>) && !_keyType.IsSubclassOf(typeof(Extensible<string>))) {
-                    for (int i = 0; i < _buckets.Length; i++) {
-                        Bucket curBucket = _buckets[i];
-
-                        if (curBucket.Key != null && curBucket.Key != _removed && !(curBucket.Key is string) && !(curBucket.Key is Extensible<string>)) {
+                    Table table = _table;
+                    for (int i = 0; i < table.Used; i++) {
+                        ref Bucket bucket = ref table.Buckets[i];
+                        if (!bucket.IsRemoved && bucket.Key is not string && bucket.Key is not Extensible<string>) {
                             return true;
                         }
                     }
@@ -661,26 +538,11 @@ namespace IronPython.Runtime {
         /// </summary>
         public override DictionaryStorage Clone() {
             lock (this) {
-                if (_buckets == null) {
-                    if (_nullValue != null) {
-                        return new CommonDictionaryStorage(null, 1, _keyType, _hashFunc, _eqFunc, new NullValue(_nullValue.Value));
-                    }
-
+                if (_table == null) {
                     return new CommonDictionaryStorage();
                 }
 
-                Bucket[] resBuckets = new Bucket[_buckets.Length];
-                for (int i = 0; i < _buckets.Length; i++) {
-                    if (_buckets[i].Key != null) {
-                        resBuckets[i] = _buckets[i];
-                    }
-                }
-
-                NullValue nv = null;
-                if (_nullValue != null) {
-                    nv = new NullValue(_nullValue.Value);
-                }
-                return new CommonDictionaryStorage(resBuckets, _count, _keyType, _hashFunc, _eqFunc, nv);
+                return new CommonDictionaryStorage(_table.Clone(), _count, _keyType, _hashFunc, _eqFunc);
             }
         }
 
@@ -691,7 +553,7 @@ namespace IronPython.Runtime {
         public DictionaryStorage CopyTo(DictionaryStorage into) {
             Debug.Assert(into != null);
 
-            if (_buckets != null) {
+            if (_table != null) {
                 using (new OrderedLocker(this, into)) {
                     if (@into is CommonDictionaryStorage commonInto) {
                         CommonCopyTo(commonInto);
@@ -701,60 +563,47 @@ namespace IronPython.Runtime {
                 }
             }
 
-            var nullValue = _nullValue;
-            if (nullValue != null) {
-                into.Add(ref into, null, nullValue.Value);
-            }
             return into;
-        }
 
-        private void CommonCopyTo(CommonDictionaryStorage into) {
-            if (into._buckets == null) {
-                into._buckets = new Bucket[_buckets.Length];
-            } else {
-                int curSize = into._buckets.Length;
-                int newSize = (int)((_count + into._count) / Load) + 2;
-                while (curSize < newSize) {
-                    curSize *= ResizeMultiplier;
+            void CommonCopyTo(CommonDictionaryStorage into) {
+                if (into._table == null) {
+                    into._table = new Table(_table.Indices.Length);
+                } else {
+                    int curSize = into._table.Indices.Length;
+                    int newSize = (int)((_count + into._count) / Load) + 2;
+                    while (curSize < newSize) {
+                        curSize *= ResizeMultiplier;
+                    }
+                    into.EnsureSize(curSize);
                 }
-                into.EnsureSize(curSize);
-            }
 
-            if (into._keyType == null) {
-                into._keyType = _keyType;
-                into._hashFunc = _hashFunc;
-                into._eqFunc = _eqFunc;
-            } else if (into._keyType != _keyType) {
-                into.SetHeterogeneousSites();
-            }
-
-            for (int i = 0; i < _buckets.Length; i++) {
-                Bucket curBucket = _buckets[i];
-
-                if (curBucket.Key != null &&
-                    curBucket.Key != _removed &&
-                    into.AddWorker(into._buckets, curBucket.Key, curBucket.Value, curBucket.HashCode)) {
-                    into._count++;
+                if (into._keyType == null) {
+                    into._hashFunc = _hashFunc;
+                    into._eqFunc = _eqFunc;
+                    Volatile.Write(ref into._keyType, _keyType);
+                } else if (_keyType != null && into._keyType != _keyType && into._keyType != HeterogeneousType) {
+                    into.SetHeterogeneousSites();
+                    into._table = into._table.Clone();
                 }
-            }
-        }
 
-        private void UncommonCopyTo(ref DictionaryStorage into) {
-            for (int i = 0; i < _buckets.Length; i++) {
-                Bucket curBucket = _buckets[i];
-                if (curBucket.Key != null && curBucket.Key != _removed) {
-                    into.AddNoLock(ref into, curBucket.Key, curBucket.Value);
+                Table table = into._keyType == typeof(string) ? _table : _table.Clone();
+                for (int i = 0, used = table.Used; i < used; i++) {
+                    Bucket bucket = table.Buckets[i];
+                    if (!bucket.IsRemoved) {
+                        into.AddWorker(bucket.Key, bucket.Value, bucket.HashCode);
+                    }
                 }
             }
-        }
 
-        /// <summary>
-        /// Helper to hash the given key w/ support for null.
-        /// </summary>
-        private int Hash(object key) {
-            if (key is string) return key.GetHashCode() & Int32.MaxValue;
-
-            return _hashFunc(key) & Int32.MaxValue;
+            void UncommonCopyTo(ref DictionaryStorage into) {
+                Table table = _keyType == typeof(string) && into is EmptyDictionaryStorage ? _table : _table.Clone();
+                for (int i = 0, used = table.Used; i < used; i++) {
+                    Bucket bucket = table.Buckets[i];
+                    if (!bucket.IsRemoved) {
+                        into.Add(ref into, bucket.Key, bucket.Value);
+                    }
+                }
+            }
         }
 
         /// <summary>
@@ -763,139 +612,108 @@ namespace IronPython.Runtime {
         /// Bucket is not serializable because it stores the computed hash
         /// code which could change between serialization and deserialization.
         /// </summary>
-        protected struct Bucket {
-            public object Key;          // the key to be hashed
-            public object Value;        // the value associated with the key
-            public int HashCode;        // the hash code of the contained key.
+        private struct Bucket {
+            public object Key;              // the key to be hashed
+            public object Value;            // the value associated with the key
+            public readonly int HashCode;   // the hash code of the contained key.
 
-            public Bucket(int hashCode, object key, object value) {
+            public static readonly object RemovedKey = new object();
+
+            public bool IsRemoved => object.ReferenceEquals(Key, RemovedKey);
+
+            public Bucket(object key, object value, int hashCode) {
                 HashCode = hashCode;
                 Key = key;
                 Value = value;
             }
         }
 
+        /// <summary>
+        /// The buckets in insertion order, with a hash table of (one-based) indices into them.
+        ///
+        /// These always need to match, so when any of them has to be replaced then a new table is made
+        /// which replaces the old one atomically. This way lock-free readers can keep using the table
+        /// they started with. For the same reason removed indices and buckets are only marked as such
+        /// and not reused within a table. There are always more indices than buckets, so that a search
+        /// ends at a free one.
+        /// </summary>
+        private sealed class Table {
+            public readonly int[] Indices;
+            public readonly Bucket[] Buckets;
+            public int Used;
+
+            public Table(int size) {
+                size = Math.Max(size, 2);
+                Indices = new int[size];
+                Buckets = new Bucket[Math.Min((int)Math.Ceiling(size * Load), size - 1)];
+            }
+
+            private Table(Table table) {
+                Indices = new int[table.Indices.Length];
+                Array.Copy(table.Indices, Indices, Indices.Length);
+                Buckets = new Bucket[table.Buckets.Length];
+                Array.Copy(table.Buckets, Buckets, table.Used);
+                Used = table.Used;
+            }
+
+            public Table Clone() => new Table(this);
+        }
+
         #region Hash/Equality Delegates
 
-        private static int PrimitiveHash(object o) {
-            return o.GetHashCode();
-        }
+        private static int PrimitiveHash(object o) => o.GetHashCode();
 
-        private static int IntHash(object o) {
-            return (int)o;
-        }
+        private static int IntHash(object o) => (int)o;
 
-        private static int DoubleHash(object o) {
-            return DoubleOps.__hash__((double)o);
-        }
+        private static int DoubleHash(object o) => DoubleOps.__hash__((double)o);
 
-        private static int GenericHash(object o) {
-            return PythonOps.Hash(DefaultContext.Default, o);
-        }
+        private static int GenericHash(object o) => PythonOps.Hash(DefaultContext.Default, o);
 
-        private static int TupleHash(object o) {
-            return ((IStructuralEquatable)o).GetHashCode(
-                DefaultContext.DefaultPythonContext.EqualityComparerNonGeneric
-            );
-        }
+        private static int TupleHash(object o)
+            => ((IStructuralEquatable)o).GetHashCode(DefaultContext.DefaultPythonContext.EqualityComparerNonGeneric);
 
-        private static bool StringEquals(object o1, object o2) {
-            return (string)o1 == (string)o2;
-        }
+        private static bool StringEquals(object o1, object o2) => (string)o1 == (string)o2;
 
         private static bool IntEquals(object o1, object o2) {
             Debug.Assert(o1 is int && o2 is int);
             return (int)o1 == (int)o2;
         }
 
-        private static bool DoubleEquals(object o1, object o2) {
-            return (double)o1 == (double)o2;
-        }
+        private static bool DoubleEquals(object o1, object o2) => (double)o1 == (double)o2;
 
-        private static bool TupleEquals(object o1, object o2) {
-            return ((IStructuralEquatable)o1).Equals(
-                o2, DefaultContext.DefaultPythonContext.EqualityComparerNonGeneric
-            );
-        }
+        private static bool TupleEquals(object o1, object o2)
+            => ((IStructuralEquatable)o1).Equals(o2, DefaultContext.DefaultPythonContext.EqualityComparerNonGeneric);
 
-        private static bool GenericEquals(object o1, object o2) {
-            return PythonOps.EqualRetBool(o1, o2);
-        }
+        private static bool GenericEquals(object o1, object o2) => PythonOps.EqualRetBool(o1, o2);
 
         #endregion
 
-        [Serializable]
-        private class NullValue {
-            public object Value;
-
-            public NullValue(object value) {
-                Value = value;
-            }
-        }
 #if FEATURE_SERIALIZATION
-
-        /// <summary>
-        /// Special marker NullValue used during deserialization to not add
-        /// an extra field to the dictionary storage type.
-        /// </summary>
-        private class DeserializationNullValue : NullValue {
-            public SerializationInfo/*!*/ SerializationInfo {
-                get {
-                    return (SerializationInfo)Value;
-                }
-            }
-
-            public DeserializationNullValue(SerializationInfo info)
-                : base(info) {
-            }
-        }
-
-        private DeserializationNullValue GetDeserializationBucket() {
-            return _nullValue as DeserializationNullValue;
-        }
-
         #region ISerializable Members
 
         public void GetObjectData(SerializationInfo info, StreamingContext context) {
             info.AddValue("buckets", GetItems());
-            info.AddValue("nullvalue", _nullValue);
         }
 
-        #endregion
-
-        #region IDeserializationCallback Members
-
         void IDeserializationCallback.OnDeserialization(object sender) {
-            DeserializationNullValue bucket = GetDeserializationBucket();
-            if (bucket == null) {
+            SerializationInfo info = _serializationInfo;
+            if (info is null) {
                 // we've received multiple OnDeserialization callbacks, only
                 // deserialize after the 1st one
                 return;
             }
 
-            SerializationInfo info = bucket.SerializationInfo;
-            _buckets = null;
-            _nullValue = null;
+            _serializationInfo = null;
+            _table = null;
+            _count = 0;
 
             var buckets = (List<KeyValuePair<object, object>>)info.GetValue("buckets", typeof(List<KeyValuePair<object, object>>));
-
             foreach (KeyValuePair<object, object> kvp in buckets) {
-                Add(kvp.Key, kvp.Value);
-            }
-
-            NullValue nullVal = null;
-            try {
-                nullVal = (NullValue)info.GetValue("nullvalue", typeof(NullValue));
-            } catch (SerializationException) {
-                // for compatibility with dictionary serialized in 2.6.
-            }
-            if (nullVal != null) {
-                _nullValue = new NullValue(nullVal);
+                AddNoLock(kvp.Key, kvp.Value);
             }
         }
 
         #endregion
 #endif
     }
-
 }

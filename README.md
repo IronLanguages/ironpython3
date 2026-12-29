@@ -52,6 +52,31 @@ System.Console.WriteLine(greetings("world"));
 ```
 This example assumes that `IronPython` has been added to the C# project as a NuGet package.
 
+### Using the Python Standard Library
+
+The `IronPython` NuGet package contains only the runtime and built-in modules. To import modules from the Python Standard Library (such as `json`, `os`, or `re`) in a .NET project:
+
+1. Install the [`IronPython.StdLib`](https://www.nuget.org/packages/IronPython.StdLib) NuGet package in your project. It copies the standard library into a `lib` folder in your build output directory.
+2. When `IronPython.Hosting.Python.CreateEngine()` runs in a standard executable, it automatically adds `<entry-assembly-directory>/lib` to `sys.path`. If the standard library lives in a different directory (for example, in a class library, plugin, test host, single-file app, or a standalone IronPython installation), add its path explicitly with `ScriptEngine.SetSearchPaths`:
+
+```cs
+using System;
+using System.IO;
+using IronPython.Hosting;
+
+var engine = Python.CreateEngine();
+var searchPaths = engine.GetSearchPaths();
+searchPaths.Add(Path.Combine(AppContext.BaseDirectory, "lib"));
+engine.SetSearchPaths(searchPaths);
+
+engine.Execute(@"
+import json
+print(json.dumps({'greeting': 'Hello, world!'}))
+");
+```
+
+You can also pass a path to a standalone IronPython `lib` directory or a `.zip` archive containing the standard library to `searchPaths.Add(...)`.
+
 ## Code of Conduct
 
 This project has adopted the code of conduct defined by the Contributor Covenant to clarify expected behavior in our community.

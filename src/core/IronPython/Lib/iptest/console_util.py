@@ -45,6 +45,8 @@ console for testing purposes, and direct input to and from the instance.
         self.proc.StartInfo.RedirectStandardError = True
 
     def Start(self):
+        # stdin is redirected, so without -i it would be run as a script
+        self.proc.StartInfo.Arguments = "-i " + self.proc.StartInfo.Arguments
         if (not self.proc.Start()):
             return False
         else:

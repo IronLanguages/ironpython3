@@ -9,8 +9,6 @@ using System;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
-using Community.CsharpSqlite;
 using IronPython.Runtime;
 using IronPython.Runtime.Exceptions;
 using IronPython.Runtime.Operations;
@@ -25,18 +23,23 @@ namespace IronPython.SQLite
     public static partial class PythonSQLite
     {
         public static readonly string version = typeof(PythonSQLite).Assembly.GetName().Version.ToString(3);
-        public static readonly string sqlite_version = Sqlite3.sqlite3_version.Replace("(C#)", "");
 
         public static PythonDictionary converters = new PythonDictionary();
         public static PythonDictionary adapters = new PythonDictionary();
 
         public static readonly Type OptimizedUnicode = typeof(string);
 
-        internal static Encoding Latin1 = Encoding.GetEncoding("iso-8859-1");
-
         [SpecialName]
         public static void PerformModuleReload(PythonContext context, PythonDictionary dict)
         {
+            // like CPython's _sqlite3, the module cannot be imported without the SQLite library
+            string error = Sqlite3.TryLoad();
+            if(error != null)
+                throw PythonOps.ImportError(error);
+
+            dict["sqlite_version"] = Sqlite3.sqlite3_libversion();
+            dict["_sqlite_library"] = Sqlite3.LibraryName;
+
             InitModuleExceptions(context, dict);
         }
 
@@ -47,10 +50,11 @@ namespace IronPython.SQLite
             string isolation_level="",
             bool check_same_thread=true,
             object factory=null,
-            int cached_statements=0)
+            int cached_statements=0,
+            bool uri=false)
         {
             if(factory == null)
-                return new Connection(database, timeout, detect_types, isolation_level, check_same_thread, factory, cached_statements);
+                return new Connection(database, timeout, detect_types, isolation_level, check_same_thread, factory, cached_statements, uri);
             else
                 return PythonCalls.Call(context, factory, database, timeout, detect_types, isolation_level, check_same_thread, factory, cached_statements);
         }
